@@ -1,4 +1,5 @@
-//! Tandy 1000 -> HDMI, stage 1: capture bring-up and calibration console.
+//! Vintage RGBI -> HDMI (Tandy 1000, CGA/PCjr, C128 80-column):
+//! capture, HDMI output, on-screen menu and calibration console.
 //!
 //! Serial console on UART1: GP20 = TX, GP21 = RX, 115200 8N1.
 //! Keys:
@@ -14,6 +15,8 @@
 //!   , .  hdelay -/+ 1 clock (1/11 pixel)
 //!   < >  hdelay -/+ 11 clocks (1 pixel)
 //!   [ ]  vskip -/+ 1 line
+//!   b    button diagnostics: edges per switch input over 2 s
+//!   n    next system profile (same as the menu's System item)
 //!   h    help
 
 #![no_std]
@@ -24,6 +27,7 @@ mod hdmi;
 mod calibrate;
 mod overlay;
 mod menu;
+mod profile;
 
 use core::fmt::Write as _;
 use core::sync::atomic::Ordering;
@@ -39,6 +43,7 @@ use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
 use embassy_rp::gpio::{Input, Pull};
 use embassy_rp::uart::{self, BufferedInterruptHandler, BufferedUart};
 use embassy_rp::multicore::{spawn_core1, Stack};
+use embassy_rp::watchdog::Watchdog;
 use embassy_rp::pac;
 use embedded_io_async::{Read, Write};
 use embassy_time::{Duration, Instant, Timer};
@@ -63,20 +68,19 @@ static SNAP: ConstStaticCell<Frame> = ConstStaticCell::new([0; WORDS_PER_FRAME])
 
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
 
-const DEFAULT_PARAMS: Params = Params {
-    // Measured with the grid pattern: the first active dot arrives 191 dots
-    // after the HSYNC edge (not the theoretical 192, because of PIO pipeline
-    // delay and the source's sync timing). +2 clocks centres the sample in
-    // the dot; phase-sweep stable window 2099-2107.
-    hdelay: 191 * CLKS_PER_DOT + 2, // = 2103
-    vskip: 17,                  // ~20 border lines above active line 0
-};
-
-/// 12 MHz xtal x 105 = 1260 MHz VCO, / 4 / 2 = 157.5 MHz = 11 x dot clock
+/// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
+/// 157.5 MHz (Tandy/CGA/PCjr) or 176 MHz (C128). The profile is chosen
+/// before this runs, from the value the last reboot left in watchdog scratch.
 fn clock_config() -> ClockConfig {
+    let pr = profile::active();
     let mut c = ClockConfig::crystal(12_000_000);
     if let Some(xosc) = c.xosc.as_mut() {
-        xosc.sys_pll = Some(PllConfig { refdiv: 1, fbdiv: 105, post_div1: 4, post_div2: 2 }); // 157.5 MHz
+        xosc.sys_pll = Some(PllConfig {
+            refdiv: 1,
+            fbdiv: pr.fbdiv as _,
+            post_div1: pr.post_div1 as _,
+            post_div2: pr.post_div2 as _,
+        });
         xosc.usb_pll = Some(PllConfig { refdiv: 1, fbdiv: 126, post_div1: 6, post_div2: 2 }); // 126 MHz for HSTX
     }
     c.usb_clk = None; // USB and ADC are unused; PLL_USB now drives HSTX
@@ -86,25 +90,28 @@ fn clock_config() -> ClockConfig {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
+    // Which machine profile? Decides clk_sys, so it must come first.
+    profile::set_active(profile::boot_profile());
+    hdmi::apply_profile();
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
 
     let buttons = [
-        Input::new(p.PIN_2, Pull::Up),  // up
-        Input::new(p.PIN_22, Pull::Up), // down
-        Input::new(p.PIN_26, Pull::Up), // left
-        Input::new(p.PIN_27, Pull::Up), // right
-        Input::new(p.PIN_28, Pull::Up), // press
+        Input::new(p.PIN_8, Pull::Up),  // up
+        Input::new(p.PIN_9, Pull::Up), // right
+        Input::new(p.PIN_10, Pull::Up), // left
+        Input::new(p.PIN_27, Pull::Up), // down
+        Input::new(p.PIN_26, Pull::Up), // press
     ];
     spawner.spawn(menu::buttons_task(buttons).unwrap());
 
     let Pio { mut common, irq_flags, sm0, sm1, .. } = Pio::new(p.PIO0, Irqs);
     let pins = [
-        common.make_pio_pin(p.PIN_6), // R
-        common.make_pio_pin(p.PIN_7), // G
-        common.make_pio_pin(p.PIN_8), // B
-        common.make_pio_pin(p.PIN_9), // I
-        common.make_pio_pin(p.PIN_10), // HSYNC
-        common.make_pio_pin(p.PIN_11), // VSYNC
+        common.make_pio_pin(p.PIN_0), // R
+        common.make_pio_pin(p.PIN_1), // G
+        common.make_pio_pin(p.PIN_2), // B
+        common.make_pio_pin(p.PIN_3), // I
+        common.make_pio_pin(p.PIN_4), // HSYNC
+        common.make_pio_pin(p.PIN_5), // VSYNC
     ];
     let cap_dma = DmaChannel::new(p.DMA_CH0, Irqs);
     let cap = Capture::new(common, irq_flags, sm0, sm1, cap_dma, pins);
@@ -128,8 +135,9 @@ async fn main(spawner: Spawner) {
     spawner.spawn(
         console_task(Console {
             uart,
-            params: DEFAULT_PARAMS,
+            params: profile::active().params(),
             snap: SNAP.take(),
+            watchdog: Watchdog::new(p.WATCHDOG),
         })
             .unwrap(),
     );
@@ -143,6 +151,7 @@ struct Console {
     uart: BufferedUart,   // add a lifetime if 0.10's type has one; the compiler will say
     params: Params,
     snap: &'static mut Frame,
+    watchdog: Watchdog, // only used to reboot into another profile
 }
 
 macro_rules! say {
@@ -223,7 +232,22 @@ impl Console {
         );
         let late = hdmi::LATE.swap(0, Ordering::Relaxed);
         say!(self, "late reloads since last check: {}\r\n", late);
-
+        let fl = hdmi::FIRST_LATE.swap(0, Ordering::Relaxed);
+        say!(self, "first late: {:08x}\r\n", fl);
+        say!(self, "hdmi dbg: {}\r\n", hdmi::DBG.load(Ordering::Relaxed));
+        for i in 0..24 {
+            say!(self, "{:08x} ", hdmi::snap(i));
+        }
+        say!(self, "\r\n");
+        say!(self, "output recoveries: {}\r\n", hdmi::RECOVERIES.load(Ordering::Relaxed));
+        say!(
+            self,
+            "locked={} phase_err={} words adjust={} underruns={}\r\n",
+            hdmi::LOCKED.load(Ordering::Relaxed),
+            hdmi::PHASE_ERR.load(Ordering::Relaxed),
+            hdmi::ADJUST.load(Ordering::Relaxed),
+            hdmi::UNDERRUN.swap(0, Ordering::Relaxed),
+        );
         say!(
             self,
             "locked={} phase_err={} words adjust={} underruns={}\r\n",
@@ -302,9 +326,42 @@ impl Console {
         self.print_params().await;
     }
 
+    /// Switch machine profile: live when the clock and palette match, else
+    /// by rebooting into it (never returns in that case).
+    async fn switch_system(&mut self, menu: &mut menu::Menu, idx: usize) {
+        let name = profile::PROFILES[idx].name;
+        if profile::needs_reboot(profile::active_index(), idx) {
+            say!(self, "system {}: different clock, rebooting\r\n", name);
+            menu.render(&self.params); // shows "Rebooting..."
+            Timer::after_millis(400).await;
+            profile::reboot_into(&mut self.watchdog, idx);
+        }
+        profile::set_active(idx);
+        hdmi::apply_profile();
+        self.params = profile::PROFILES[idx].params();
+        menu.set_system(idx, self.params);
+        say!(self, "system {}\r\n", name);
+        self.restart_and_report().await;
+    }
+
+    /// Counts level changes on the five switch inputs over 2 s. Run it with
+    /// nothing touching the switch, then again while pressing one direction.
+    async fn buttons(&mut self) {
+        let e0: [u32; 5] =
+            core::array::from_fn(|i| menu::BTN_EDGES[i].load(Ordering::Relaxed));
+        Timer::after_millis(2000).await;
+        let raw = menu::BTN_RAW.load(Ordering::Relaxed);
+        say!(self, "button edges in 2 s (GP8 GP9 GP10 GP27 GP26):");
+        for i in 0..5 {
+            let d = menu::BTN_EDGES[i].load(Ordering::Relaxed).wrapping_sub(e0[i]);
+            say!(self, " {}", d);
+        }
+        say!(self, "\r\nlevel now, 1 = low/pressed (bit0 = GP8): {:05b}\r\n", raw);
+    }
+
     async fn help(&mut self) {
         say!(self, "s=status a=analyse A=analyse+apply p=phase sweep d=dump row r=rows\r\n");
-        say!(self, "c=calibrate o=hdmi status x=pio debug\r\n");
+        say!(self, "c=calibrate o=hdmi status x=pio debug b=buttons n=next system\r\n");
         say!(self, ", .=hdelay -/+1clk  < >=hdelay -/+1px  [ ]=vskip -/+1  h=help\r\n");
     }
 
@@ -312,20 +369,24 @@ impl Console {
         CMD.signal(Command::Stop);
         Timer::after_millis(20).await;
         let p = capture::probe();
+        let pr = profile::active();
+        say!(self, "system: {} (clk_sys {} Hz)\r\n", pr.name, pr.sys_hz);
         say!(
             self,
-            "HSYNC: {}, {:.2} Hz (expect 15699.76)\r\n",
+            "HSYNC: {}, {:.2} Hz (expect {:.2})\r\n",
             if p.hsync_inverted { "negative" } else { "positive" },
-            p.hsync_hz
+            p.hsync_hz,
+            pr.hsync_hz
         );
         say!(
             self,
-            "VSYNC: {}, {:.3} Hz (expect 59.923)\r\n",
+            "VSYNC: {}, {:.3} Hz (expect {:.3})\r\n",
             if p.vsync_inverted { "negative" } else { "positive" },
-            p.vsync_hz
+            p.vsync_hz,
+            pr.vsync_hz
         );
         if p.hsync_hz > 0.0 && p.vsync_hz > 0.0 {
-            say!(self, "  {:.1} lines/frame (expect 262.0)\r\n", p.hsync_hz / p.vsync_hz);
+            say!(self, "  {:.1} lines/frame (expect {}.0)\r\n", p.hsync_hz / p.vsync_hz, pr.lines);
         } else {
             say!(self, "  no sync detected - check cable / level shifter\r\n");
         }
@@ -360,10 +421,11 @@ impl Console {
             say!(self, "frame is entirely colour {:X} (border or no picture)\r\n", to_cga(bc));
             return;
         }
+        let (top, bot) = profile::active().active_rows();
         say!(
             self,
-            "border {:X}, content x {}..{} y {}..{}  (ideal x 0..639, y 20..219)\r\n",
-            to_cga(bc), l, r, t, b
+            "border {:X}, content x {}..{} y {}..{}  (ideal x 0..639, y {}..{})\r\n",
+            to_cga(bc), l, r, t, b, top, bot
         );
 
         let (w, h) = (WIDTH as i32 - 1, LINES as i32 - 1);
@@ -377,9 +439,9 @@ impl Console {
             (l - (w - r)) / 2 // centre
         };
         let dv = if t == 0 {
-            b - 219
+            b - bot
         } else if b == h {
-            t - 20
+            t - top
         } else {
             (t - (h - b)) / 2
         };
@@ -492,7 +554,7 @@ async fn console_task(mut c: Console) -> ! {
     c.help().await;
 
     let mut had_signal = false;
-    let mut menu = menu::Menu::new(DEFAULT_PARAMS);
+    let mut menu = menu::Menu::new(profile::active_index(), c.params);
     loop {
         let mut b = [0u8; 1];
         let r = select3(
@@ -517,6 +579,9 @@ async fn console_task(mut c: Console) -> ! {
                     menu.render(&c.params); // show "Calibrating..."
                     let r = c.calibrate().await;
                     menu.calibrated(&r);
+                }
+                menu::Action::SetSystem(i) => {
+                    c.switch_system(&mut menu, i).await;
                 }
                 menu::Action::None => {}
             }
@@ -574,6 +639,11 @@ async fn console_task(mut c: Console) -> ! {
             b']' => {
                 c.params.vskip += 1;
                 c.restart_and_report().await;
+            }
+            b'b' => c.buttons().await,
+            b'n' => {
+                let next = (profile::active_index() + 1) % profile::PROFILES.len();
+                c.switch_system(&mut menu, next).await;
             }
             b'h' => c.help().await,
             _ => {}

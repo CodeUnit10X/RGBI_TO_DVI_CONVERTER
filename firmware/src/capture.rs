@@ -1,9 +1,11 @@
-//! Tandy 1000 RGBI capture for RP2350 (Pico 2) on embassy-rp.
+//! RGBI capture for RP2350 (Pico 2) on embassy-rp: Tandy 1000, CGA, PCjr,
+//! C128 80-column (see profile.rs).
 //!
-//! clk_sys must be 157.5 MHz = exactly 11 x 14.31818 MHz (the Tandy dot
-//! clock). Both PIO state machines run at clkdiv 1, so each sample lands on
-//! an exact multiple of the dot period and the phase is adjustable in 1/11
-//! pixel steps. One mode covers Tandy Video I and II: everything is sampled
+//! clk_sys must be exactly 11 x the source dot clock: 157.5 MHz for the
+//! 14.31818 MHz machines, 176 MHz for the C128's 16 MHz (the active profile
+//! says which). Both PIO state machines run at clkdiv 1, so each sample lands
+//! on an exact multiple of the dot period and the phase is adjustable in 1/11
+//! pixel steps. One mode covers every video mode: everything is sampled
 //! at the full dot rate (320/160-wide modes simply repeat pixels).
 //!
 //! Pins: GP6=R GP7=G GP8=B GP9=I GP10=HSYNC GP11=VSYNC.
@@ -24,11 +26,10 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 
-pub const PIN_BASE: usize = 6;
+pub const PIN_BASE: usize = 0;
 pub const PIN_HSYNC: usize = PIN_BASE + 4;
 pub const PIN_VSYNC: usize = PIN_BASE + 5;
 
-pub const SYS_HZ: u32 = 157_500_000;
 pub const CLKS_PER_DOT: u32 = 11;
 
 pub const WIDTH: usize = 640;
@@ -224,7 +225,11 @@ impl Capture {
         dma: DmaChannel<'static>,
         pins: [Pin<'static, PIO0>; 6],
     ) -> Self {
-        assert_eq!(embassy_rp::clocks::clk_sys_freq(), SYS_HZ, "clk_sys must be 157.5 MHz");
+        assert_eq!(
+            embassy_rp::clocks::clk_sys_freq(),
+            crate::profile::active().sys_hz,
+            "clk_sys must be 11 x the dot clock of the active profile"
+        );
         FRAMES.init_lock();
         for n in PIN_BASE..PIN_BASE + 6 {
             configure_pad(n);

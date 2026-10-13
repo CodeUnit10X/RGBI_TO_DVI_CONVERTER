@@ -11,8 +11,8 @@
 //!   * fine: the 33 back-porch lines vary by +/-4 pixels each (PI control,
 //!     +/-132 px per frame), which absorbs the 59.925 vs 59.923 Hz difference
 //!     and crystal tolerances;
-//!   * coarse (error > 2 rows): the back porch grows or shrinks by up to 10
-//!     whole lines per frame to pull the phase in quickly.
+//!   * coarse (error > 2 rows): the back porch grows or shrinks by up to 1
+//!     whole line per frame to pull the phase in quickly.
 //! Once locked, rows are read straight from the frame being captured, about
 //! 2.5 rows (~160 us) behind the capture. Unlocked, the last complete frame
 //! is shown, as before.
@@ -28,15 +28,17 @@
 
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use embassy_rp::pac;
+use embassy_time::Instant;
 
 use crate::capture::{
     to_cga, CAPTURE_DMA_CH, CONSUMER_HDMI, FRAMES, FRAME_BYTES, LINES, NBUF, WIDTH,
     WORDS_PER_FRAME, WORDS_PER_LINE,
 };
 use crate::overlay::{self, OV_LINES, OV_WORDS, OV_X_WORD, OV_Y};
+use crate::profile::{self, Palette};
 
 // ---- Diagnostics (read by the console) --------------------------------------
 
@@ -47,6 +49,28 @@ pub static STAGE: AtomicU32 = AtomicU32::new(0);
 pub static OUT_FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Reloads that came too late. Should stay at 0.
 pub static LATE: AtomicU32 = AtomicU32::new(0);
+/// Times the output pipeline was rebuilt after it ran out of step (frames far
+/// shorter than 16.7 ms). Should stay at 0.
+pub static RECOVERIES: AtomicU32 = AtomicU32::new(0);
+/// First late reload since the console last read it: bit 31 set, then
+/// source (bits 28-29: 0 black, 1 frame, 2 live), phase (bits 24-25: 0 front
+/// porch, 1 sync, 2 back porch, 3 active) and line index (bits 0-15).
+pub static FIRST_LATE: AtomicU32 = AtomicU32::new(0);
+/// Last step reached inside restart_output (10..16), or 100 after the output
+/// loop timed out waiting for a DMA channel. For debugging a stuck output.
+pub static DBG: AtomicU32 = AtomicU32::new(0);
+/// Times a DMA abort did not complete during a rebuild (should stay 0).
+pub static ABORT_FAIL: AtomicU32 = AtomicU32::new(0);
+/// Registers captured at the latest stall, before the rebuild, so the console
+/// can show what a stuck output looks like: HSTX CSR, HSTX FIFO status, then
+/// read address, transfer count and control of channels 10 and 11, then
+/// CLK_HSTX_CTRL, RESETS.RESET, RESETS.RESET_DONE, and the first word the
+/// stuck channel would send. Entries 0..12 are from the first stall after a
+/// healthy period, 12..24 from the latest stall.
+pub static SNAP: [AtomicU32; 24] = [const { AtomicU32::new(0) }; 24];
+pub fn snap(i: usize) -> u32 {
+    SNAP[i].load(Ordering::Relaxed)
+}
 /// 1 while showing black because no new frames are arriving.
 pub static NO_SIGNAL: AtomicU32 = AtomicU32::new(0);
 /// 1 while genlocked and reading rows straight from the frame being captured.
@@ -61,8 +85,40 @@ pub static ADJUST: AtomicI32 = AtomicI32::new(0);
 /// frame instead). Should stay at 0 while locked.
 pub static UNDERRUN: AtomicU32 = AtomicU32::new(0);
 
+/// Genlock on/off (the menu's "Low latency"). Off: the last complete frame is
+/// shown and the output timing never changes, which suits sources whose frame
+/// rate is not within about 0.2% of the 59.925 Hz output (C128).
+pub static GENLOCK: AtomicBool = AtomicBool::new(true);
+/// One source frame in capture words, for the active profile.
+pub static PERIOD_WORDS: AtomicI32 = AtomicI32::new(262 * WORDS_PER_LINE as i32);
+
+/// Apply the active profile's genlock defaults (call before core 1 starts, and
+/// after a live profile switch).
+pub fn apply_profile() {
+    let p = profile::active();
+    PERIOD_WORDS.store(p.lines as i32 * WORDS_PER_LINE as i32, Ordering::Relaxed);
+    GENLOCK.store(p.genlock, Ordering::Relaxed);
+}
+
 /// Output frames without a new captured frame before blanking (~170 ms).
 const STALE_LIMIT: u32 = 10;
+
+// ---- Output watchdog ----------------------------------------------------------
+
+/// A real output frame lasts about 16.7 ms. If the DMA chain falls out of step
+/// after a missed reload the loop free-runs at about 6 ms per frame and the
+/// monitor loses the signal, and nothing recovers it. Frames shorter than this
+/// count as bad.
+const MIN_FRAME_US: u64 = 12_000;
+/// Consecutive bad frames before the output pipeline is rebuilt.
+const BAD_FRAME_LIMIT: u32 = 3;
+/// Frames to wait after a rebuild before another can happen.
+const RECOVER_COOLDOWN: u32 = 120;
+/// Output frames after a rebuild during which the live (low latency) source
+/// is not used, so the output runs from complete frames only.
+const LIVE_HOLD_FRAMES: u32 = 300;
+/// Polls of a busy DMA channel (at least 40 ms) before the loop gives up.
+const STALL_SPINS: u32 = 1_000_000;
 
 // ---- Video timing ---------------------------------------------------------
 
@@ -81,16 +137,30 @@ const V_ACTIVE: u32 = 480;
 
 /// Capture words written when row 0 is queued: 2.5 rows ahead of the output.
 const TARGET_WORDS: i32 = 200;
-/// One Tandy frame (262 lines) in capture words.
-const PERIOD_WORDS: i32 = 262 * WORDS_PER_LINE as i32;
 /// One capture word (1/80 of a 63.7 us row) in output pixels (1605 / 80).
 const PX_PER_WORD: i32 = 20;
 /// Assumed error when the capture is between frames: output is early.
 const GAP_ERR_WORDS: i32 = -1000;
 /// Beyond this error (2 rows), slew by whole lines.
 const COARSE_WORDS: i32 = 160;
-/// Max whole lines added or removed per frame while acquiring.
-const MAX_LINE_SLEW: i32 = 10;
+/// Max whole lines added or removed per frame while acquiring. 10 (about 2%
+/// frame period) and 2 (0.4%) both made the TV drop the picture after a mode
+/// change; 1 (0.2%) did not. Worst case lock takes about 4 s, during which
+/// the last complete frame is shown.
+const MAX_LINE_SLEW: i32 = 1;
+/// The error must stay beyond COARSE_WORDS for this many frames in a row
+/// before any whole-line slew starts. A source whose frame length jumps by a
+/// line or two now and then (a program that reprograms the 6845 every frame)
+/// would otherwise make the picture hop up and down as the output chased it.
+const COARSE_PERSIST: u32 = 8;
+/// Whole-line slewing for more than this many frames without ever reaching
+/// lock (the worst genuine acquisition is about 262 frames) means the source's
+/// frame rate is outside what the output can follow; the output then stops
+/// chasing it (which makes the picture hop up and down) and shows complete
+/// frames on fixed timing, as with Low latency off, for GIVEUP_HOLD frames
+/// before it tries again. `adjust` reads 9999 in this state.
+const GIVEUP_SLEW_FRAMES: u32 = 330;
+const GIVEUP_HOLD: u32 = 3600;
 /// Max pixels added or removed per back-porch line.
 const FINE_STEP: i32 = 4;
 const FINE_MAX: i32 = FINE_STEP * V_BACK_PORCH as i32;
@@ -234,14 +304,22 @@ fn rgb565(c: u32) -> u32 {
     ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 }
 
+/// Colour of one captured nibble under `palette`.
+fn nibble_colour(palette: Palette, n: u8) -> u32 {
+    let c = to_cga(n);
+    match palette {
+        Palette::Cga => PALETTE[c as usize],
+    }
+}
+
 /// One captured byte (two RGBI nibbles) -> two RGB565 pixels in one word.
 /// The low nibble is the left pixel and goes in the low half-word, which
 /// HSTX outputs first.
-fn build_lut() -> [u32; 256] {
+fn build_lut(palette: Palette) -> [u32; 256] {
     let mut t = [0u32; 256];
     for (i, e) in t.iter_mut().enumerate() {
-        let lo = rgb565(PALETTE[to_cga((i & 0xF) as u8) as usize]);
-        let hi = rgb565(PALETTE[to_cga((i >> 4) as u8) as usize]);
+        let lo = rgb565(nibble_colour(palette, (i & 0xF) as u8));
+        let hi = rgb565(nibble_colour(palette, (i >> 4) as u8));
         *e = lo | (hi << 16);
     }
     t
@@ -509,6 +587,74 @@ unsafe fn dma_load(ch: usize, addr: *const u32, count: usize) {
     write_volatile(dma_reg(ch, DMA_TRANS_COUNT), count as u32);
 }
 
+/// Record the output pipeline's registers in SNAP[base..base + 12].
+unsafe fn take_snapshot(base: usize) {
+    let rd = |a: usize| read_volatile(a as *const u32);
+    SNAP[base].store(rd(HSTX_CTRL_BASE + HSTX_CSR), Ordering::Relaxed);
+    SNAP[base + 1].store(rd(0x5060_0000), Ordering::Relaxed);
+    for (k, c) in [CH_PING, CH_PONG].iter().enumerate() {
+        SNAP[base + 2 + 3 * k].store(rd(DMA_BASE + c * 0x40), Ordering::Relaxed);
+        SNAP[base + 3 + 3 * k].store(rd(DMA_BASE + c * 0x40 + 0x08), Ordering::Relaxed);
+        SNAP[base + 4 + 3 * k].store(rd(DMA_BASE + c * 0x40 + 0x10), Ordering::Relaxed);
+    }
+    SNAP[base + 8].store(pac::CLOCKS.clk_hstx_ctrl().read().0, Ordering::Relaxed);
+    SNAP[base + 9].store(pac::RESETS.reset().read().0, Ordering::Relaxed);
+    SNAP[base + 10].store(pac::RESETS.reset_done().read().0, Ordering::Relaxed);
+    let ra = rd(DMA_BASE + CH_PING * 0x40);
+    SNAP[base + 11].store(rd(ra as usize & !3), Ordering::Relaxed);
+}
+
+/// Rebuild the output pipeline from a known state: abort both DMA channels,
+/// reset and reconfigure the HSTX, and restart the ping-pong chain on a blank
+/// line. Called by the output loop at a frame boundary.
+unsafe fn restart_output() -> bool {
+    const DMA_CHAN_ABORT: usize = DMA_BASE + 0x444;
+    const BOTH: u32 = (1 << CH_PING) | (1 << CH_PONG);
+    DBG.store(10, Ordering::Relaxed);
+    // Stop both channels the way the SDK's dma_channel_cleanup() does: disable
+    // them and point each one's chain at itself so that nothing can retrigger
+    // the other while they are being aborted, then abort.
+    write_volatile(dma_reg(CH_PING, DMA_AL1_CTRL), (CH_PING as u32) << 13);
+    write_volatile(dma_reg(CH_PONG, DMA_AL1_CTRL), (CH_PONG as u32) << 13);
+    DBG.store(11, Ordering::Relaxed);
+    write_volatile(DMA_CHAN_ABORT as *mut u32, BOTH);
+    // Bounded: never hang the output loop waiting for the abort to finish.
+    let mut n = 100_000u32;
+    while read_volatile(DMA_CHAN_ABORT as *const u32) != 0 && n > 0 {
+        n -= 1;
+    }
+    let mut ok = n > 0;
+    if !ok {
+        ABORT_FAIL.fetch_add(1, Ordering::Relaxed);
+    }
+    DBG.store(12, Ordering::Relaxed);
+    // Reset the whole HSTX block, which clears the FIFO and the command
+    // expander (a word dropped from a full FIFO leaves the expander part-way
+    // through a command; clearing CSR is not enough).
+    pac::RESETS.reset().modify(|w| w.set_hstx(true));
+    cortex_m::asm::delay(2_000);
+    pac::RESETS.reset().modify(|w| w.set_hstx(false));
+    let mut n = 100_000u32;
+    while !pac::RESETS.reset_done().read().hstx() && n > 0 {
+        n -= 1;
+    }
+    init_hstx();
+    DBG.store(13, Ordering::Relaxed);
+    // Both channels must be idle before they are set up again.
+    if dma_busy(CH_PING) || dma_busy(CH_PONG) {
+        ok = false;
+        ABORT_FAIL.fetch_add(1, Ordering::Relaxed);
+    }
+    let first = &BACK_PORCH[FINE_STEP as usize];
+    dma_setup(CH_PING, CH_PONG, first);
+    dma_setup(CH_PONG, CH_PING, first);
+    DBG.store(14, Ordering::Relaxed);
+    let ctrl = read_volatile(dma_reg(CH_PING, DMA_AL1_CTRL));
+    write_volatile(dma_reg(CH_PING, DMA_CTRL_TRIG), ctrl);
+    DBG.store(15, Ordering::Relaxed);
+    ok
+}
+
 // ---- Main loop (core 1) -------------------------------------------------------
 
 pub fn run() -> ! {
@@ -519,7 +665,7 @@ pub fn run() -> ! {
     STAGE.store(3, Ordering::Relaxed);
     init_pins();
     STAGE.store(4, Ordering::Relaxed);
-    let lut = build_lut();
+    let lut = build_lut(profile::active().palette);
     init_linebufs();
 
     pac::BUSCTRL.bus_priority().write(|w| {
@@ -579,32 +725,83 @@ fn output_loop(lut: &[u32; 256]) -> ! {
     let mut fine: i32 = 0; // pixels added across this frame's back porch
     let mut integ: i32 = 0;
     let mut lock_count: u32 = 0;
+    let mut coarse_count: u32 = 0;
+    let mut slew_run: u32 = 0;
+    let mut giveup: u32 = 0;
+
+    // Output watchdog.
+    let mut last_ref_us: u64 = Instant::now().as_micros();
+    let mut bad_frames: u32 = 0;
+    let mut cooldown: u32 = RECOVER_COOLDOWN;
+    let mut live_hold: u32 = 0;
+    let mut stall_streak: u32 = 0;
 
     loop {
         // Wait for this channel to finish, converting pending pixels in
         // small chunks meanwhile. The other channel is running (they chain).
+        // Bounded: a channel that never finishes means the HSTX has stopped
+        // taking data, so rebuild the output instead of hanging for good.
+        let mut spins: u32 = 0;
+        let mut stalled = false;
         while dma_busy(ch) {
             if let Some(p) = pending.as_mut() {
                 if p.step(lut) {
                     pending = None;
                 }
             }
+            spins += 1;
+            if spins > STALL_SPINS {
+                stalled = true;
+                break;
+            }
+        }
+        if stalled {
+            unsafe {
+                if stall_streak == 0 {
+                    take_snapshot(0);
+                }
+                take_snapshot(12);
+            }
+            stall_streak += 1;
+            if stall_streak >= 2 {
+                // Rebuilding the pipeline again and again didn't help: also
+                // restart the HSTX clock and re-apply the pin setup.
+                init_clock_and_reset();
+                init_pins();
+            }
+            let clean = unsafe { restart_output() };
+            // Low byte: 100 = rebuilt after a stall, 101 = a DMA channel would not
+            // stop. Above it: how many stalls in a row (this streak).
+            DBG.store(((stall_streak.min(200)) << 8) | if clean { 100 } else { 101 }, Ordering::Relaxed);
+            RECOVERIES.fetch_add(1, Ordering::Relaxed);
+            bad_frames = 0;
+            cooldown = RECOVER_COOLDOWN;
+            live_hold = LIVE_HOLD_FRAMES;
+            lock_count = 0;
+            phase = Phase::Sync(0);
+            ch = CH_PING;
+            last_ref_us = Instant::now().as_micros();
+            continue;
         }
 
         let (addr, count): (*const u32, usize);
         let mut queue_line: Option<usize> = None;
         let mut reference = false;
+        let kind: u32;
 
         match phase {
             Phase::FrontPorch => {
+                kind = 0;
                 (addr, count) = (VFRONT_PORCH.as_ptr(), VFRONT_PORCH.len());
                 phase = Phase::Sync(0);
             }
             Phase::Sync(i) => {
+                kind = (1 << 24) | i;
                 (addr, count) = (VBLANK_VSYNC_ON.as_ptr(), VBLANK_VSYNC_ON.len());
                 phase = if i + 1 < V_SYNC_WIDTH { Phase::Sync(i + 1) } else { Phase::BackPorch(0) };
             }
             Phase::BackPorch(i) => {
+                kind = (2 << 24) | i;
                 let k = fine_step(fine, bp_lines, i);
                 let list = &BACK_PORCH[(k + FINE_STEP) as usize];
                 (addr, count) = (list.as_ptr(), list.len());
@@ -616,6 +813,7 @@ fn output_loop(lut: &[u32; 256]) -> ! {
                 }
             }
             Phase::Active(a) => {
+                kind = (3 << 24) | a;
                 let s = (a / 2) as usize; // captured line 0..239
                 // This buffer must be fully converted before DMA reads it.
                 if let Some(p) = pending.as_mut() {
@@ -637,11 +835,44 @@ fn output_loop(lut: &[u32; 256]) -> ! {
         let other = if ch == CH_PING { CH_PONG } else { CH_PING };
         if !dma_busy(other) {
             LATE.fetch_add(1, Ordering::Relaxed);
+            let src = match source {
+                Source::Black => 0u32,
+                Source::Frame(_) => 1,
+                Source::Live(_) => 2,
+            };
+            let _ = FIRST_LATE.compare_exchange(
+                0,
+                (1 << 31) | (src << 28) | kind,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
         }
 
         if reference {
             // End of vertical blanking: plan this frame and the next one.
             OUT_FRAMES.fetch_add(1, Ordering::Relaxed);
+            if cooldown == 0 {
+                stall_streak = 0;
+            }
+
+            // Watchdog: how long did the last output frame take?
+            let now_us = Instant::now().as_micros();
+            let frame_us = now_us.wrapping_sub(last_ref_us);
+            last_ref_us = now_us;
+            let mut recover = false;
+            if cooldown > 0 {
+                cooldown -= 1;
+                bad_frames = 0;
+            } else if frame_us < MIN_FRAME_US {
+                bad_frames += 1;
+                recover = bad_frames >= BAD_FRAME_LIMIT;
+            } else {
+                bad_frames = 0;
+            }
+
+            // Settings the console may have changed since the last frame.
+            let genlock = GENLOCK.load(Ordering::Relaxed);
+            let period_words = PERIOD_WORDS.load(Ordering::Relaxed);
 
             // Newest complete frame (fallback, and the source when unlocked).
             match FRAMES.acquire(CONSUMER_HDMI) {
@@ -664,8 +895,8 @@ fn output_loop(lut: &[u32; 256]) -> ! {
             let e_words = match pos {
                 Some((_, w)) => {
                     let mut e = w - TARGET_WORDS;
-                    if e > PERIOD_WORDS / 2 {
-                        e -= PERIOD_WORDS; // capture near its end: output is early
+                    if e > period_words / 2 {
+                        e -= period_words; // capture near its end: output is early
                     }
                     e
                 }
@@ -677,14 +908,51 @@ fn output_loop(lut: &[u32; 256]) -> ! {
                 bp_lines = V_BACK_PORCH;
                 fine = (-integ).clamp(-FINE_MAX, FINE_MAX); // hold learned rate
                 lock_count = 0;
+                coarse_count = 0;
+                slew_run = 0;
+                giveup = 0;
                 ADJUST.store(fine, Ordering::Relaxed);
-            } else if e_words.abs() > COARSE_WORDS {
-                let lines = (-(e_words * PX_PER_WORD) / H_TOTAL).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
-                bp_lines = (V_BACK_PORCH as i32 + lines) as u32;
+            } else if !genlock {
+                // Free-running output: fixed timing, show the newest frame.
+                bp_lines = V_BACK_PORCH;
                 fine = 0;
+                integ = 0;
                 lock_count = 0;
-                ADJUST.store(lines * 1000, Ordering::Relaxed);
+                coarse_count = 0;
+                slew_run = 0;
+                giveup = 0;
+                ADJUST.store(0, Ordering::Relaxed);
+            } else if giveup > 0 {
+                // Source out of reach: fixed timing, complete frames.
+                giveup -= 1;
+                bp_lines = V_BACK_PORCH;
+                fine = 0;
+                integ = 0;
+                lock_count = 0;
+                coarse_count = 0;
+                slew_run = 0;
+                ADJUST.store(9999, Ordering::Relaxed);
+            } else if e_words.abs() > COARSE_WORDS {
+                coarse_count = coarse_count.saturating_add(1);
+                lock_count = 0;
+                fine = 0;
+                if coarse_count >= COARSE_PERSIST {
+                    slew_run += 1;
+                    if slew_run > GIVEUP_SLEW_FRAMES {
+                        giveup = GIVEUP_HOLD;
+                        slew_run = 0;
+                    }
+                    let lines =
+                        (-(e_words * PX_PER_WORD) / H_TOTAL).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
+                    bp_lines = (V_BACK_PORCH as i32 + lines) as u32;
+                    ADJUST.store(lines * 1000, Ordering::Relaxed);
+                } else {
+                    // Probably a one-off jump in the source: hold the timing.
+                    bp_lines = V_BACK_PORCH;
+                    ADJUST.store(0, Ordering::Relaxed);
+                }
             } else {
+                coarse_count = 0;
                 let e_px = e_words * PX_PER_WORD;
                 integ = (integ + e_px / 32).clamp(-FINE_MAX, FINE_MAX);
                 fine = (-(e_px / 4) - integ).clamp(-FINE_MAX, FINE_MAX);
@@ -694,11 +962,15 @@ fn output_loop(lut: &[u32; 256]) -> ! {
                 } else {
                     0
                 };
+                if lock_count >= LOCK_FRAMES {
+                    slew_run = 0;
+                }
                 ADJUST.store(fine, Ordering::Relaxed);
             }
 
             // Source for this frame: live when locked, else last complete.
-            let locked = signal && lock_count >= LOCK_FRAMES;
+            live_hold = live_hold.saturating_sub(1);
+            let locked = genlock && signal && lock_count >= LOCK_FRAMES && live_hold == 0;
             source = match (fallback, locked, pos) {
                 (None, _, _) => Source::Black,
                 (Some(_), true, Some((b, _))) => Source::Live(b),
@@ -713,6 +985,21 @@ fn output_loop(lut: &[u32; 256]) -> ! {
                 p.finish(lut);
             }
             pending = Some(Pending::new(source, fallback, 0));
+
+            if recover {
+                // The DMA chain is out of step: rebuild it and start a fresh
+                // frame. The line just loaded into `ch` is discarded.
+                let _ = unsafe { restart_output() };
+                RECOVERIES.fetch_add(1, Ordering::Relaxed);
+                bad_frames = 0;
+                cooldown = RECOVER_COOLDOWN;
+                live_hold = LIVE_HOLD_FRAMES;
+                lock_count = 0;
+                phase = Phase::Sync(0);
+                ch = CH_PING;
+                last_ref_us = Instant::now().as_micros();
+                continue;
+            }
         } else if let Some(s) = queue_line {
             if let Some(p) = pending.as_mut() {
                 p.finish(lut);

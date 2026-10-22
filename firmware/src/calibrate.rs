@@ -26,6 +26,7 @@ const MOVING_LIMIT: u32 = 2000;
 const PARITY_TENTHS: u32 = 9;
 
 pub struct Report {
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub before: u32,
     pub after: u32,
     /// Stable window width in clocks (0 if the sweep didn't run).
@@ -36,7 +37,7 @@ pub struct Report {
     pub result: &'static str,
 }
 
-async fn wait_frame(after: u32, timeout_ms: u64) -> Option<(&'static Frame, u32)> {
+pub async fn wait_frame(after: u32, timeout_ms: u64) -> Option<(&'static Frame, u32)> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         if let Some((f, n)) = FRAMES.acquire(CONSUMER_CONSOLE) {
@@ -66,7 +67,7 @@ async fn frame_with(p: &Params) -> Option<&'static Frame> {
     wait_frame(n, 500).await.map(|(f, _)| f)
 }
 
-fn nibble_diffs(a: &Frame, b: &Frame) -> u32 {
+pub fn nibble_diffs(a: &Frame, b: &Frame) -> u32 {
     let mut d = 0;
     for (x, y) in a.iter().zip(b.iter()) {
         let mut v = x ^ y;

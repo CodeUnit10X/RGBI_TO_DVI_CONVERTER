@@ -68,9 +68,7 @@ pub static ABORT_FAIL: AtomicU32 = AtomicU32::new(0);
 /// stuck channel would send. Entries 0..12 are from the first stall after a
 /// healthy period, 12..24 from the latest stall.
 pub static SNAP: [AtomicU32; 24] = [const { AtomicU32::new(0) }; 24];
-pub fn snap(i: usize) -> u32 {
-    SNAP[i].load(Ordering::Relaxed)
-}
+
 /// 1 while showing black because no new frames are arriving.
 pub static NO_SIGNAL: AtomicU32 = AtomicU32::new(0);
 /// 1 while genlocked and reading rows straight from the frame being captured.
@@ -89,6 +87,11 @@ pub static UNDERRUN: AtomicU32 = AtomicU32::new(0);
 /// shown and the output timing never changes, which suits sources whose frame
 /// rate is not within about 0.2% of the 59.925 Hz output (C128).
 pub static GENLOCK: AtomicBool = AtomicBool::new(true);
+/// Flash writes (save slots) stall everything executing from flash, so core 0
+/// raises FLASH_PAUSE and waits for FLASH_PAUSED; core 1 then spins in RAM
+/// until FLASH_PAUSE drops and rebuilds the output.
+pub static FLASH_PAUSE: AtomicBool = AtomicBool::new(false);
+pub static FLASH_PAUSED: AtomicBool = AtomicBool::new(false);
 /// One source frame in capture words, for the active profile.
 pub static PERIOD_WORDS: AtomicI32 = AtomicI32::new(262 * WORDS_PER_LINE as i32);
 
@@ -277,8 +280,9 @@ const DREQ_HSTX: u32 = 52;
 const CH_PING: usize = 10;
 const CH_PONG: usize = 11;
 
-/// TMDS lane -> HSTX output bit (bit n = GP12 + n). Clock on bits 2/3.
-const LANE_TO_BIT: [usize; 3] = [0, 6, 4];
+// TMDS lane -> HSTX output bit (bit n = GP12 + n) and pair polarity: both
+// depend on how the board wires the HSTX pins, see board.rs. Clock on bits 2/3.
+use crate::board::{LANE_TO_BIT, SWAP_POLARITY};
 const CLOCK_BIT: usize = 2;
 
 #[inline(always)]
@@ -541,15 +545,20 @@ unsafe fn init_hstx() {
             | 1,             // EN
     );
 
+    // Which pin of each pair carries the inverted copy (INV bit, 1 << 16); see
+    // SWAP_POLARITY in board.rs.
+    let inv_even: u32 = if SWAP_POLARITY { 1 << 16 } else { 0 };
+    let inv_odd: u32 = if SWAP_POLARITY { 0 } else { 1 << 16 };
+
     // Clock pair.
-    hstx_w(HSTX_BIT0 + 4 * CLOCK_BIT, 1 << 17);
-    hstx_w(HSTX_BIT0 + 4 * (CLOCK_BIT + 1), (1 << 17) | (1 << 16));
+    hstx_w(HSTX_BIT0 + 4 * CLOCK_BIT, (1 << 17) | inv_even);
+    hstx_w(HSTX_BIT0 + 4 * (CLOCK_BIT + 1), (1 << 17) | inv_odd);
     // Data pairs: even bit on the first half-cycle, odd bit on the second;
-    // the negative pin of each pair is the inverted copy.
+    // one pin of each pair is the inverted copy (see SWAP_POLARITY).
     for (lane, &bit) in LANE_TO_BIT.iter().enumerate() {
         let sel = ((lane as u32) * 10) | (((lane as u32) * 10 + 1) << 8);
-        hstx_w(HSTX_BIT0 + 4 * bit, sel);
-        hstx_w(HSTX_BIT0 + 4 * (bit + 1), sel | (1 << 16));
+        hstx_w(HSTX_BIT0 + 4 * bit, sel | inv_even);
+        hstx_w(HSTX_BIT0 + 4 * (bit + 1), sel | inv_odd);
     }
 }
 
@@ -737,6 +746,22 @@ fn output_loop(lut: &[u32; 256]) -> ! {
     let mut stall_streak: u32 = 0;
 
     loop {
+        if FLASH_PAUSE.load(Ordering::SeqCst) {
+            FLASH_PAUSED.store(true, Ordering::SeqCst);
+            while FLASH_PAUSE.load(Ordering::SeqCst) {}
+            FLASH_PAUSED.store(false, Ordering::SeqCst);
+            // The DMA chain ran dry while parked: rebuild it like after a stall.
+            unsafe { restart_output() };
+            bad_frames = 0;
+            cooldown = RECOVER_COOLDOWN;
+            live_hold = LIVE_HOLD_FRAMES;
+            lock_count = 0;
+            phase = Phase::Sync(0);
+            ch = CH_PING;
+            pending = None;
+            last_ref_us = Instant::now().as_micros();
+            continue;
+        }
         // Wait for this channel to finish, converting pending pixels in
         // small chunks meanwhile. The other channel is running (they chain).
         // Bounded: a channel that never finishes means the HSTX has stopped

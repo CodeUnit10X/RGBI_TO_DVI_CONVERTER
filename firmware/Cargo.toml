@@ -1,5 +1,5 @@
 [package]
-name = "tandy2hdmi"
+name = "rgbi_to_dvi"
 version = "0.1.0"
 edition = "2021"
 
@@ -20,6 +20,15 @@ heapless = "0.9.3"
 static_cell = "2.1"
 panic-halt = "1.0"
 font8x8 = { version = "0.3", default-features = false }
+
+[features]
+# Default build: the tandy2hdmi PCB. See src/board.rs.
+#   cargo build --release --features feather   Adafruit Feather RP2350 + HSTX adapter rig
+#   cargo build --release --features rev2      Rev 2 prototype (Pico DVI sock wiring)
+#   cargo build --release --features console   serial diagnostics and control on UART 1, GP20 TX, GP21 RX
+feather = []
+rev2 = []
+console = []
 
 [profile.release]
 debug = 2

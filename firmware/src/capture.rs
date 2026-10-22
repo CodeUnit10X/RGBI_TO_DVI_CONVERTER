@@ -1,14 +1,80 @@
-//! RGBI capture for RP2350 (Pico 2) on embassy-rp: Tandy 1000, CGA, PCjr,
-//! C128 80-column (see profile.rs).
+//! This is the front end capture of TTL output from 80's era computers,
+//! it supports TGA I and II, CGA modes, PCjr., and C128 80-column.  Future
+//! may include EGA support but this tasks the limits of the RP2350.
 //!
-//! clk_sys must be exactly 11 x the source dot clock: 157.5 MHz for the
-//! 14.31818 MHz machines, 176 MHz for the C128's 16 MHz (the active profile
-//! says which). Both PIO state machines run at clkdiv 1, so each sample lands
-//! on an exact multiple of the dot period and the phase is adjustable in 1/11
-//! pixel steps. One mode covers every video mode: everything is sampled
-//! at the full dot rate (320/160-wide modes simply repeat pixels).
+//! Everything is based off timing of the somewhat ubiquitous 6845 CRT
+//! controller.
 //!
-//! Pins: GP6=R GP7=G GP8=B GP9=I GP10=HSYNC GP11=VSYNC.
+//! # CGA / Tandy Graphics video timing
+//!
+//! Source key:
+//!   [D] derived from the 14.31818 MHz master clock (standard)
+//!   [P] programmed into the 6845 CRTC (BIOS defaults; software may change)
+//!   [M] must be measured on real hardware (Saleae captures)
+//!
+//! ## Clocks
+//!
+//! | Item                 | 640-wide modes | 320-wide modes | Src |
+//! |----------------------|----------------|----------------|-----|
+//! | Pixel clock          | 14.31818 MHz   | 7.15909 MHz    | D   |
+//! | Pixel period         | 69.84 ns       | 139.68 ns      | D   |
+//!
+//! ## Horizontal (per line)
+//!
+//! | Item                 | 640-wide       | 320-wide       | Src |
+//! |----------------------|----------------|----------------|-----|
+//! | Total pixels         | 912            | 456            | D   |
+//! | Line period          | 63.695 us      | 63.695 us      | D   |
+//! | Hsync frequency      | 15.6998 kHz    | 15.6998 kHz    | D   |
+//! | Active pixels        | 640            | 320            | P   |
+//! | Active time          | 44.69 us       | 44.69 us       | D   |
+//! | Blanking (total)     | 272 px         | 136 px         | D   |
+//! | Blanking time        | 19.0 us        | 19.0 us        | D   |
+//! | Hsync start (px)     | 720 (R2=90)    | MEASURE        | P/M |
+//! | Hsync width          | 80 px (R3=10)  | MEASURE        | P/M |
+//!
+//! 80-column text registers: R0=113 (114 chars), R1=80, R2=90, R3=10,
+//! 8 dots per character clock (558.7 ns).
+//!
+//! 640-wide breakdown (80-col text): active 640 + front porch 80 +
+//! hsync 80 + back porch 112 = 912 pixels.
+//!
+//! ## Vertical (per frame)
+//!
+//! | Item                 | Value          | Src |
+//! |----------------------|----------------|-----|
+//! | Total lines          | 262            | P   |
+//! | Active lines         | 200            | P   |
+//! | Blanking lines       | 62             | D   |
+//! | Frame period         | 16.688 ms      | D   |
+//! | Vsync frequency      | 59.92 Hz       | D   |
+//! | Active time          | 12.74 ms       | D   |
+//! | Vblank time          | 3.95 ms        | D   |
+//! | Vsync start line     | MEASURE        | M   |
+//! | Vsync width          | MEASURE        | M   |
+//!
+//! 262 lines = 32 character rows x 8 scanlines + 6 adjust lines.
+//!
+//! ## Notes
+//!
+//! - 912 = 228 x 4 subcarrier cycles: the dot clock is 4x the NTSC
+//!   color subcarrier (3.579545 MHz), so line timing is NTSC-like.
+//! - Porch and sync positions are software-programmable; the capture
+//!   logic should lock to the hsync edge with a configurable offset
+//!   to the first active pixel rather than hardcoding porch widths.
+//! - Tandy gate array timing may differ from IBM CGA; verify all
+//!   [M] entries against captures from the actual machine.
+//!
+//! To achieve a precise pixel clock the rp2350 must be overclocked,
+//! for CGA clk_sys must be exactly 11, for 157.5 Mhz.  For C128's
+//! 16 Mhz pc we need 176 Mhz.  Both PIO state machines run at clkdiv 1,
+//! so each sample lands on an exact multiple of the dot period and the
+//! phase is adjustable in 1/11 pixel steps. One mode covers every video
+//! mode: everything is sampled at the full dot rate (320/160-wide modes
+//! simply repeat pixels).
+//!
+//! Pins: GP0=R GP1=G GP2=B GP3=I GP4=HSYNC GP5=VSYNC
+//! TTL levels converted via 74LVC245 or comperable level converter.
 //! Frames are 640 x 240 at 4 bpp: 200 active lines + 20 border lines above
 //! and below, so line doubling gives exactly 640 x 480.
 //! Four frame buffers are shared by the capture task, the HDMI output
@@ -26,7 +92,9 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 
-pub const PIN_BASE: usize = 0;
+/// For everything excluding EGA mode, we capture 4 bits per pixel, the horizontal and vertical
+/// syncs.
+pub const PIN_BASE: usize = crate::board::PIN_BASE;
 pub const PIN_HSYNC: usize = PIN_BASE + 4;
 pub const PIN_VSYNC: usize = PIN_BASE + 5;
 
@@ -51,6 +119,7 @@ pub struct Params {
 
 pub enum Command {
     Start(Params),
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     Stop,
 }
 
@@ -216,7 +285,7 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// `pins` must be GP0..GP5 made with `common.make_pio_pin`, in order.
+    /// `pins` must be GP0..GP5 (PIN_BASE..) made with `common.make_pio_pin`, in order.
     pub fn new(
         mut common: Common<'static, PIO0>,
         irq_flags: IrqFlags<'static, PIO0>,
@@ -419,7 +488,7 @@ pub async fn capture_task(mut cap: Capture) -> ! {
 fn configure_pad(n: usize) {
     pac::PADS_BANK0.gpio(n).modify(|w| {
         w.set_ie(true);
-        w.set_pue(false); // the LVC4245A drives these actively
+        w.set_pue(false); // the 74LVC245 drives these actively
         w.set_pde(false);
         w.set_schmitt(true);
         w.set_iso(false);
@@ -442,6 +511,7 @@ fn now_us() -> u64 {
     Instant::now().as_micros()
 }
 
+#[cfg(feature = "console")]
 pub struct Probe {
     pub hsync_inverted: bool,
     pub vsync_inverted: bool,
@@ -449,16 +519,22 @@ pub struct Probe {
     pub vsync_hz: f32,
 }
 
+#[cfg(feature = "console")]
 /// Busy-polls for ~0.7 s. Stop capture first (the console does this).
 pub fn probe() -> Probe {
-    let hsync_inverted = detect_inverted(PIN_HSYNC);
-    let vsync_inverted = detect_inverted(PIN_VSYNC);
+    let (hsync_inverted, vsync_inverted) = detect_sync_polarity();
     Probe {
         hsync_inverted,
         vsync_inverted,
         hsync_hz: measure_rate(PIN_HSYNC, 100_000),
         vsync_hz: measure_rate(PIN_VSYNC, 500_000),
     }
+}
+
+/// Detect sync polarity and set the pad inversion to match, so the PIO
+/// programs never change. Busy-polls ~100 ms; call while capture is idle.
+pub fn detect_sync_polarity() -> (bool, bool) {
+    (detect_inverted(PIN_HSYNC), detect_inverted(PIN_VSYNC))
 }
 
 /// Syncs are short pulses: if the pin is mostly high, the source uses
@@ -475,7 +551,7 @@ fn detect_inverted(n: usize) -> bool {
     set_invert(n, inv);
     inv
 }
-
+#[cfg(feature = "console")]
 fn measure_rate(n: usize, window_us: u64) -> f32 {
     let t0 = now_us();
     let (mut first, mut last, mut edges) = (0u64, 0u64, 0u32);

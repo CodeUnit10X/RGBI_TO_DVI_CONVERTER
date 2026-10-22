@@ -1,6 +1,6 @@
-//! Menu overlay.
+//! On screen display overlay
 //!
-//! A fixed box of 384 x 80 captured pixels (shown as 384 x 160 on screen),
+//! A fixed box of 384 x 96 captured pixels (shown as 384 x 192 on screen),
 //! stored in the capture's 4-bit nibble format. Core 0 draws into it; core 1
 //! substitutes its words for the matching source words while converting each
 //! line, so the overlay adds no conversion work. Characters are 8 x 8 font
@@ -14,12 +14,12 @@ pub const OV_X_WORD: usize = 16;
 /// Box width in words: 384 dots.
 pub const OV_WORDS: usize = 48;
 /// First captured line of the box (centred in 240).
-pub const OV_Y: usize = 80;
+pub const OV_Y: usize = 72;
 /// Box height in captured lines (160 output lines).
-pub const OV_LINES: usize = 80;
-/// Text grid: 24 columns x 10 rows.
+pub const OV_LINES: usize = 108;
+/// Text grid: 24 columns x 13 rows.
 pub const COLS: usize = 24;
-pub const ROWS: usize = 10;
+pub const ROWS: usize = 13;
 
 static ON: AtomicBool = AtomicBool::new(false);
 

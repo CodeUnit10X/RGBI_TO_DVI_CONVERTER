@@ -5,7 +5,8 @@
 //! calibration), handles keys, and redraws the overlay.
 //!
 //! Items: System (pick a machine profile, PRESS to switch), Calibrate,
-//! H/V position, Low latency (genlock on/off), Exit.
+//! H/V position, Low latency (genlock on/off), Load and Save (five slots in
+//! flash, see slots.rs), Exit.
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -19,6 +20,7 @@ use heapless::String;
 use crate::calibrate::Report;
 use crate::capture::{Params, CLKS_PER_DOT};
 use crate::profile::{self, PROFILES};
+use crate::slots;
 use crate::{hdmi, overlay};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +106,12 @@ pub enum Action {
     Calibrate,
     /// Switch to this profile (live, or by rebooting when the clock differs).
     SetSystem(usize),
+    /// Apply save slot `n`.
+    LoadSlot(usize),
+    /// Store the current settings in slot `n`.
+    SaveSlot(usize),
+    /// reset to usb bootsel for updating firmware
+    Update,
 }
 
 // Selectable items.
@@ -112,10 +120,13 @@ const CALIBRATE: usize = 1;
 const H_POS: usize = 2;
 const V_POS: usize = 3;
 const LOWLAT: usize = 4;
-const EXIT: usize = 5;
-const ITEMS: usize = 6;
+const LOAD: usize = 5;
+const SAVE: usize = 6;
+const UPDATE: usize = 7;
+const EXIT: usize = 8;
+const ITEMS: usize = 9;
 
-// Colours (CGA indices).
+// Colors (CGA indices).
 const BG: u8 = 1; // blue
 const FG: u8 = 15; // white
 const TITLE_BG: u8 = 3; // cyan
@@ -134,11 +145,15 @@ pub struct Menu {
     /// Profile in use, and the one currently shown in the System item.
     active: usize,
     sel: usize,
+    /// Slot numbers (0-based) shown in the Load and Save items.
+    load_sel: usize,
+    save_sel: usize,
 }
 
 impl Menu {
     pub fn new(active: usize, defaults: Params) -> Self {
-        Self { open: false, cursor: CALIBRATE, msg: "", defaults, active, sel: active }
+        let slot = slots::last().unwrap_or(0);
+        Self { open: false, cursor: CALIBRATE, msg: "", defaults, active, sel: active, load_sel: slot, save_sel: slot }
     }
 
     /// The console switched profile: new defaults for the position readouts.
@@ -155,6 +170,11 @@ impl Menu {
         let h = (self.defaults.hdelay as i32 - p.hdelay as i32) / CLKS_PER_DOT as i32;
         let v = self.defaults.vskip as i32 - p.vskip as i32;
         (h, v)
+    }
+
+    /// Show a message on the help row (results of Load/Save).
+    pub fn say(&mut self, msg: &'static str) {
+        self.msg = msg;
     }
 
     fn toggle_lowlat() {
@@ -194,6 +214,8 @@ impl Menu {
                         return Action::Restart;
                     }
                     LOWLAT => Self::toggle_lowlat(),
+                    LOAD => self.load_sel = (self.load_sel as i32 + d).rem_euclid(slots::COUNT as i32) as usize,
+                    SAVE => self.save_sel = (self.save_sel as i32 + d).rem_euclid(slots::COUNT as i32) as usize,
                     _ => {}
                 }
             }
@@ -214,6 +236,22 @@ impl Menu {
                     return Action::Calibrate;
                 }
                 LOWLAT => Self::toggle_lowlat(),
+                LOAD => {
+                    if slots::read(self.load_sel).is_none() {
+                        self.msg = "Slot is empty";
+                    } else {
+                        self.msg = "Loading...";
+                        return Action::LoadSlot(self.load_sel);
+                    }
+                }
+                SAVE => {
+                    self.msg = "Saving...";
+                    return Action::SaveSlot(self.save_sel);
+                }
+                UPDATE => {
+                    self.msg = "Rebooting...";
+                    return Action::Update;
+                }
                 EXIT => self.open = false,
                 _ => {}
             },
@@ -282,13 +320,19 @@ impl Menu {
                 H_POS => write!(s, "H position   {:+3}", h),
                 V_POS => write!(s, "V position   {:+3}", v),
                 LOWLAT => write!(s, "Low latency  {}", if genlock { "ON" } else { "OFF" }),
+                LOAD => match slots::read(self.load_sel) {
+                    Some(sl) => write!(s, "Load {}: {}", self.load_sel + 1, PROFILES[sl.profile as usize].name),
+                    None => write!(s, "Load {}: (empty)", self.load_sel + 1),
+                },
+                SAVE => write!(s, "Save to slot {}", self.save_sel + 1),
+                UPDATE => write!(s, "Restart(UPDATE)"),
                 _ => write!(s, "Exit"),
             };
             overlay::clear_row(row, bg);
             overlay::text(0, row, &s, fg, bg);
         }
 
-        overlay::clear_row(9, BG);
+        overlay::clear_row(ITEMS+3, BG);
         let help = if self.cursor == SYSTEM && self.sel != self.active {
             "PRESS=switch system"
         } else if self.msg.is_empty() {
@@ -296,7 +340,7 @@ impl Menu {
         } else {
             self.msg
         };
-        overlay::text(0, 9, help, INFO, BG);
+        overlay::text(0, 12, help, INFO, BG);
 
         overlay::show(true);
     }

@@ -48,13 +48,17 @@ pub struct Profile {
     pub post_div1: u32,
     pub post_div2: u32,
     /// Expected sync rates, for the console `s` report.
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub hsync_hz: f32,
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub vsync_hz: f32,
     /// Total lines per source frame (sets the genlock period).
     pub lines: u32,
     /// Active picture lines, and the row of the 240-line capture window where
     /// active line 0 falls (20 = 20 border rows above it).
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub active_lines: i32,
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     pub border: i32,
     /// Whole dots from the HSYNC leading edge to the first active dot, and
     /// HSYNC edges to skip after the VSYNC leading edge. See `params`.
@@ -76,7 +80,7 @@ impl Profile {
             vskip: self.vskip,
         }
     }
-
+    #[cfg_attr(not(feature = "console"), allow(dead_code))]
     /// First and last capture-window rows that hold picture (inclusive).
     pub fn active_rows(&self) -> (i32, i32) {
         let top = self.border.max(0);
@@ -118,7 +122,9 @@ pub static PROFILES: [Profile; 4] = [
     // Tandy video. TGAMODES.COM on an RL with the 180-dot default: picture left
     // of centre by about 8, 1, 3, 7, 2 and 8 dots in modes 4, 6, 8, 9, 0Ah and
     // E (mean 4.8), so 175 dots. The menu name is short because the System row
-    // is only 24 columns wide; the note carries the full name.
+    // is only 24 columns wide; the note carries the full name. Vertical: the
+    // RL's BIOS modes 4, 6, 8, 9 and 0Ah all put picture lines 19..218 at vskip
+    // 17 (ideal 20..219), so 16; mode E sits 2 lines higher still (17..216).
     Profile {
         name: "TANDY GFX 2",
         note: "TANDY GRAPHICS 2 RGBI",
@@ -132,7 +138,7 @@ pub static PROFILES: [Profile; 4] = [
         active_lines: 200,
         border: 20,
         hdelay_dots: 175,
-        vskip: 17,
+        vskip: 16,
         palette: Palette::Cga,
         genlock: true,
     },
@@ -209,22 +215,27 @@ pub fn needs_reboot(from: usize, to: usize) -> bool {
 
 const MAGIC: u32 = 0x7A2D_0000;
 
-/// Profile chosen before the last reboot, or 0 (Tandy) on a cold start.
+/// What the last reboot asked for: scratch 0 holds the profile, scratch 1 an
+/// optional save slot (`MAGIC | slot`). `None` on a power-up.
 /// Call before `embassy_rp::init`: the watchdog registers are always
 /// accessible and scratch 0-3 are free for software.
-pub fn boot_profile() -> usize {
+pub fn reboot_request() -> Option<(usize, Option<usize>)> {
     let v = pac::WATCHDOG.scratch0().read();
     let i = (v & 0xFFFF) as usize;
-    if v & 0xFFFF_0000 == MAGIC && i < PROFILES.len() {
-        i
-    } else {
-        0
+    if v & 0xFFFF_0000 != MAGIC || i >= PROFILES.len() {
+        return None;
     }
+    let s = pac::WATCHDOG.scratch1().read();
+    let slot = (s & 0xFFFF) as usize;
+    let slot = if s & 0xFFFF_0000 == MAGIC && slot < crate::slots::COUNT { Some(slot) } else { None };
+    Some((i, slot))
 }
 
-/// Remember `idx` and reset the chip; `main` picks it up on the way back up.
-pub fn reboot_into(wd: &mut Watchdog, idx: usize) -> ! {
+/// Remember `idx` (and optionally a save slot) and reset the chip; `main`
+/// picks it up on the way back up.
+pub fn reboot_into(wd: &mut Watchdog, idx: usize, slot: Option<usize>) -> ! {
     wd.set_scratch(0, MAGIC | idx as u32);
+    wd.set_scratch(1, slot.map_or(0, |s| MAGIC | s as u32));
     wd.trigger_reset();
     loop {
         cortex_m::asm::wfi();

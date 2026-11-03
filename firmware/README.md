@@ -1,1 +1,2 @@
-# rp2350_rgbi_to_dvi hardware design.
+# rgbi_to_dvi
+firmware for converting several rgbi TTL video formats into DVI

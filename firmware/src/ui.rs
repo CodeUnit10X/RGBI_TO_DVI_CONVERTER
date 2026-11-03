@@ -4,7 +4,7 @@ use embassy_time::Timer;
 use crate::actions::Actions;
 use crate::console::{say, Console};
 use crate::menu::{self, Menu};
-use crate::{hdmi, profile, slots};
+use crate::{hdmi, profile};
 use crate::capture::{detect_sync_polarity, Command, CLKS_PER_DOT, CMD};
 
 async fn switch_system(con: &mut Console, a: &mut Actions, menu: &mut Menu, idx: usize) {
@@ -22,12 +22,12 @@ async fn switch_system(con: &mut Console, a: &mut Actions, menu: &mut Menu, idx:
 }
 
 async fn load_slot(con: &mut Console, a: &mut Actions, menu: &mut Menu, i: usize) {
-    let Some(s) = slots::read(i) else {
+    let Some(rec) = a.record(i) else {
         menu.say("Slot is empty");
         return;
     };
-    let idx = s.profile as usize;
-    a.remember_slot(i);
+    let idx = rec.profile_id as usize;
+    a.remember_slot(i).await;
     if profile::needs_reboot(profile::active_index(), idx) {
         say!(con, "slot {}: different clock, rebooting\r\n", i + 1);
         menu.say("Rebooting...");
@@ -35,7 +35,7 @@ async fn load_slot(con: &mut Console, a: &mut Actions, menu: &mut Menu, i: usize
         Timer::after_millis(400).await;
         a.reboot_into(idx, Some(i));
     }
-    a.load_live(&s);
+    a.load_live(&rec);
     menu.set_system(idx, profile::PROFILES[idx].params());
     menu.say("Slot loaded");
     say!(con, "slot {} loaded\r\n", i + 1);
@@ -43,7 +43,10 @@ async fn load_slot(con: &mut Console, a: &mut Actions, menu: &mut Menu, i: usize
 }
 
 async fn save_slot(con: &mut Console, a: &mut Actions, menu: &mut Menu, i: usize) {
-    let ok = a.save_slot(i);
+    let ok = a.save_slot(i).await;
+    if ok {
+        menu.set_records(a.records);
+    }
     menu.say(if ok { "Saved" } else { "Save failed" });
     say!(con, "slot {} {}\r\n", i + 1, if ok { "saved" } else { "save FAILED" });
 }
@@ -62,7 +65,10 @@ pub async fn ui_task(mut con: Console, mut a: Actions) -> ! {
     con.banner(&mut a).await;
 
     let mut had_signal = false;
-    let mut menu = menu::Menu::new(profile::active_index(), profile::active().params());
+    let mut menu = menu::Menu::new(profile::active_index(),
+                                   profile::active().params(),
+                                   a.records,
+                                   a.last_record());
     loop {
         let r = select3(
             con.read_byte(),

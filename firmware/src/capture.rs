@@ -272,27 +272,27 @@ impl FrameStore {
 // PIO capture
 // ---------------------------------------------------------------------------
 
-pub struct Capture {
+pub struct Capture<const N: usize> {
     _common: Common<'static, PIO0>,
     irq_flags: IrqFlags<'static, PIO0>,
     sm_timing: StateMachine<'static, PIO0, 0>,
     sm_sample: StateMachine<'static, PIO0, 1>,
     dma: DmaChannel<'static>,
-    _pins: [Pin<'static, PIO0>; 6],
+    _pins: [Pin<'static, PIO0>; N],
     origin_timing: u8,
     origin_sample: u8,
     frame_cfg: u32,
 }
 
-impl Capture {
-    /// `pins` must be GP0..GP5 (PIN_BASE..) made with `common.make_pio_pin`, in order.
+impl<const N: usize> Capture<N> {
+    /// `pins` are defined in board.rs
     pub fn new(
         mut common: Common<'static, PIO0>,
         irq_flags: IrqFlags<'static, PIO0>,
         mut sm_timing: StateMachine<'static, PIO0, 0>,
         mut sm_sample: StateMachine<'static, PIO0, 1>,
         dma: DmaChannel<'static>,
-        pins: [Pin<'static, PIO0>; 6],
+        pins: [Pin<'static, PIO0>; N],
     ) -> Self {
         assert_eq!(
             embassy_rp::clocks::clk_sys_freq(),
@@ -300,7 +300,7 @@ impl Capture {
             "clk_sys must be 11 x the dot clock of the active profile"
         );
         FRAMES.init_lock();
-        for n in PIN_BASE..PIN_BASE + 6 {
+        for n in PIN_BASE..PIN_BASE + N {
             configure_pad(n);
         }
 
@@ -434,7 +434,7 @@ impl Capture {
 }
 
 #[embassy_executor::task]
-pub async fn capture_task(mut cap: Capture) -> ! {
+pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> ! {
     let mut running: Option<Params> = None;
     loop {
         let Some(params) = running else {

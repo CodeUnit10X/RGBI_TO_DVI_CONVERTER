@@ -25,7 +25,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use embassy_rp::pac;
 use embassy_rp::watchdog::Watchdog;
-
+use crate::board;
 use crate::capture::{Params, CLKS_PER_DOT};
 
 /// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes colour.
@@ -227,7 +227,7 @@ pub fn reboot_request() -> Option<(usize, Option<usize>)> {
     }
     let s = pac::WATCHDOG.scratch1().read();
     let slot = (s & 0xFFFF) as usize;
-    let slot = if s & 0xFFFF_0000 == MAGIC && slot < crate::slots::COUNT { Some(slot) } else { None };
+    let slot = if s & 0xFFFF_0000 == MAGIC && slot < board::RECORD_COUNT { Some(slot) } else { None };
     Some((i, slot))
 }
 

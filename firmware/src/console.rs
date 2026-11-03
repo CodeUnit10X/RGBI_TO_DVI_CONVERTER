@@ -1,10 +1,11 @@
-//! Serial console on UART1: GP20 = TX, GP21 = RX, 115200 8N1.
+//! Debug Serial console on UART1: GP20 = TX, GP21 = RX, 115200 8N1.
+//! Used on early versions, prototype and R1 PCB, removed from R2
 //! Keys:
 //!   s    probe syncs (polarity, rates) and report frame rate
 //!   a    analyse: where is the content inside the 640x240 window?
 //!   A    analyse and apply the suggested hdelay/vskip correction
 //!   p    phase sweep: find the most stable sampling point within a pixel
-//!   d    dump row 102 as run-length CGA colour indices
+//!   d    dump row 102 as run-length CGA color indices
 //!   r    non-black pixel count per row
 //!   c    automatic calibration (also runs when a signal appears)
 //!   o    HDMI status: frame rate, lock, phase error, late reloads, underruns

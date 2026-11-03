@@ -1,25 +1,70 @@
 use core::sync::atomic::Ordering;
-use embassy_rp::peripherals::{FLASH, WATCHDOG};
 use embassy_rp::watchdog::Watchdog;
-use embassy_rp::{rom_data, Peri};
+use embassy_rp::rom_data;
 use embassy_time::Timer;
 use static_cell::ConstStaticCell;
-
+use crate::board::RECORD_COUNT;
 use crate::calibrate::{self, wait_frame};
 use crate::capture::{Command, Frame, Params, CMD, FRAMES, WORDS_PER_FRAME};
-use crate::{hdmi, profile, slots};
+use crate::{hdmi, profile, save};
+use crate::save::{Record, RecordStore};
 
 pub struct Actions {
     pub params: Params,
     pub(crate) snap: &'static mut Frame,
     watchdog: Watchdog,
-    flash: slots::Store,
+    store: save::Store,
+    /// Every record, loaded once at boot and kept current by `save_slot`.
+    pub records: [Option<Record>; RECORD_COUNT],
+    /// Last used record at boot, for the menu's starting selection.
+    last: Option<usize>,
 }
 
 impl Actions {
-    pub fn new(params: Params, wd: Peri<'static, WATCHDOG>, f: Peri<'static, FLASH>) -> Self {
+    pub async fn new(params: Params, wd: Watchdog, mut store: save::Store, last: Option<usize>,) -> Self {
         static SNAP: ConstStaticCell<Frame> = ConstStaticCell::new([0; WORDS_PER_FRAME]);
-        Self { params, snap: SNAP.take(), watchdog: Watchdog::new(wd), flash: slots::new_store(f) }
+        let mut records = [None; RECORD_COUNT];
+        for (i, r) in records.iter_mut().enumerate() {
+            *r = store.load(i).await.ok().flatten();
+        }
+        Self { params, snap: SNAP.take(), watchdog: wd, store, records, last }
+    }
+
+    pub fn record(&self, i: usize) -> Option<Record> {
+        self.records.get(i).copied().flatten()
+    }
+
+    pub fn last_record(&self) -> usize {
+        self.last.unwrap_or(0)
+    }
+
+    /// Apply a saved record live.
+    pub fn load_live(&mut self, r: &Record) {
+        profile::set_active(r.profile_id as usize);
+        hdmi::apply_profile();
+        hdmi::GENLOCK.store(r.low_latency_en, Ordering::Relaxed);
+        self.params = Record::params(r);
+    }
+
+    pub async fn save_slot(&mut self, i: usize) -> bool {
+        let rec = Record::from_current(&self.params);
+        let ok = self.store.store(i, &rec).await.is_ok()
+            && self.store.store_last(i as u16).await.is_ok();
+        if ok {
+            if let Some(slot) = self.records.get_mut(i) {
+                *slot = Some(rec);
+            }
+            self.last = Some(i);
+        }
+        ok
+    }
+
+    pub async fn remember_slot(&mut self, i: usize) -> bool {
+        let ok = self.store.store_last(i as u16).await.is_ok();
+        if ok {
+            self.last = Some(i);
+        }
+        ok
     }
 
     /// Restart capture with the current params; returns a frame number after
@@ -40,22 +85,6 @@ impl Actions {
         profile::set_active(idx);
         hdmi::apply_profile();
         self.params = profile::PROFILES[idx].params();
-    }
-
-    /// Apply a saved slot live.
-    pub fn load_live(&mut self, s: &slots::Slot) {
-        profile::set_active(s.profile as usize);
-        hdmi::apply_profile();
-        hdmi::GENLOCK.store(s.lowlat, Ordering::Relaxed);
-        self.params = slots::params(s);
-    }
-
-    pub fn remember_slot(&mut self, i: usize) -> bool {
-        slots::set_last(&mut self.flash, i)
-    }
-
-    pub fn save_slot(&mut self, i: usize) -> bool {
-        slots::save(&mut self.flash, i, Some(slots::snapshot(&self.params)))
     }
 
     pub fn reboot_into(&mut self, idx: usize, slot: Option<usize>) -> ! {

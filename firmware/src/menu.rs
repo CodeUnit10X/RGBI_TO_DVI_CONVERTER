@@ -5,8 +5,7 @@
 //! calibration), handles keys, and redraws the overlay.
 //!
 //! Items: System (pick a machine profile, PRESS to switch), Calibrate,
-//! H/V position, Low latency (genlock on/off), Load and Save (five slots in
-//! flash, see slots.rs), Exit.
+//! H/V position, Low latency (genlock on/off), Load and Save, Exit
 
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
@@ -20,8 +19,9 @@ use heapless::String;
 use crate::calibrate::Report;
 use crate::capture::{Params, CLKS_PER_DOT};
 use crate::profile::{self, PROFILES};
-use crate::slots;
 use crate::{hdmi, overlay};
+use crate::board::RECORD_COUNT;
+use crate::save::Record;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Key {
@@ -148,12 +148,24 @@ pub struct Menu {
     /// Slot numbers (0-based) shown in the Load and Save items.
     load_sel: usize,
     save_sel: usize,
+    records: [Option<Record>; RECORD_COUNT],
 }
 
 impl Menu {
-    pub fn new(active: usize, defaults: Params) -> Self {
-        let slot = slots::last().unwrap_or(0);
-        Self { open: false, cursor: CALIBRATE, msg: "", defaults, active, sel: active, load_sel: slot, save_sel: slot }
+    pub fn new(
+        active: usize,
+        defaults: Params,
+        records: [Option<Record>; RECORD_COUNT],
+        last: usize,
+    ) -> Self {
+        Self {
+            open: false, cursor: CALIBRATE, msg: "", defaults, active, sel: active,
+            load_sel: last, save_sel: last, records,
+        }
+    }
+
+    pub fn set_records(&mut self, records: [Option<Record>; RECORD_COUNT]) {
+        self.records = records;
     }
 
     /// The console switched profile: new defaults for the position readouts.
@@ -214,8 +226,9 @@ impl Menu {
                         return Action::Restart;
                     }
                     LOWLAT => Self::toggle_lowlat(),
-                    LOAD => self.load_sel = (self.load_sel as i32 + d).rem_euclid(slots::COUNT as i32) as usize,
-                    SAVE => self.save_sel = (self.save_sel as i32 + d).rem_euclid(slots::COUNT as i32) as usize,
+                    LOAD => self.load_sel = (self.load_sel as i32 + d).rem_euclid(RECORD_COUNT as i32) as usize,
+                    SAVE => self.save_sel = (self.save_sel as i32 + d).rem_euclid(RECORD_COUNT as i32) as usize,
+
                     _ => {}
                 }
             }
@@ -237,7 +250,7 @@ impl Menu {
                 }
                 LOWLAT => Self::toggle_lowlat(),
                 LOAD => {
-                    if slots::read(self.load_sel).is_none() {
+                    if self.records[self.load_sel].is_none() {
                         self.msg = "Slot is empty";
                     } else {
                         self.msg = "Loading...";
@@ -320,8 +333,8 @@ impl Menu {
                 H_POS => write!(s, "H position   {:+3}", h),
                 V_POS => write!(s, "V position   {:+3}", v),
                 LOWLAT => write!(s, "Low latency  {}", if genlock { "ON" } else { "OFF" }),
-                LOAD => match slots::read(self.load_sel) {
-                    Some(sl) => write!(s, "Load {}: {}", self.load_sel + 1, PROFILES[sl.profile as usize].name),
+                LOAD => match self.records[self.load_sel] {
+                    Some(r) => write!(s, "Load {}: {}", self.load_sel + 1, PROFILES[r.profile_id as usize].name),
                     None => write!(s, "Load {}: (empty)", self.load_sel + 1),
                 },
                 SAVE => write!(s, "Save to slot {}", self.save_sel + 1),

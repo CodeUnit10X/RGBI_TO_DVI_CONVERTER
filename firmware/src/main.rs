@@ -14,32 +14,36 @@ mod calibrate;
 mod overlay;
 mod menu;
 mod profile;
-mod slots;
 mod actions;
 mod ui;
+mod save;
 
-#[cfg(feature = "console")]
-mod console;
-#[cfg(not(feature = "console"))]
-#[path = "console_off.rs"]
-mod console;
+cfg_if::cfg_if! {
+    if #[cfg(all(feature = "console", not(feature = "rev2")))] {
+        mod console;
+    } else {
+        #[path = "console_off.rs"]
+        mod console;
+    }
+}
 
 use core::sync::atomic::Ordering;
 use capture::*;
 use console::*;
 use embassy_executor::Spawner;
-use embassy_rp::{bind_interrupts};
+use embassy_rp::{bind_interrupts, i2c};
 use embassy_rp::block::ImageDef;
 use embassy_rp::clocks::{ClockConfig, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
-use embassy_rp::peripherals::{DMA_CH0, PIO0, UART1};
+use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, UART1};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
 use embassy_rp::uart::{BufferedInterruptHandler};
 use embassy_rp::multicore::{spawn_core1, Stack};
-
+use embassy_rp::watchdog::Watchdog;
 use panic_halt as _;
 use static_cell::ConstStaticCell;
 use crate::actions::Actions;
+use crate::save::Record;
 use crate::ui::ui_task;
 
 #[link_section = ".start_block"]
@@ -50,12 +54,13 @@ bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioIrq<PIO0>;
     UART1_IRQ => BufferedInterruptHandler<UART1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
 
 /// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
-/// 157.5 MHz (Tandy/CGA/PCjr) or 176 MHz (C128). The profile is chosen
+/// 157.5 MHz (TGA1,2/CGA/PCjr) or 176 MHz (C128). The profile is chosen
 /// before this runs, from the value the last reboot left in watchdog scratch.
 fn clock_config() -> ClockConfig {
     let pr = profile::active();
@@ -76,15 +81,36 @@ fn clock_config() -> ClockConfig {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    // Which machine profile? Decides clk_sys, so it must come first.
-    // A reboot request wins; a power-up loads the last used save slot.
-    let (boot_idx, boot_slot) = slots::boot_choice();
-    profile::set_active(boot_idx);
-    hdmi::apply_profile();
-    if let Some(s) = &boot_slot {
-        hdmi::GENLOCK.store(s.lowlat, Ordering::Relaxed);
-    }
+    //See if we were rebooted and configure clock based on profile
+    let boot_req = profile::reboot_request();
+    profile::set_active(boot_req.map_or(0, |(i, _)| i));
+
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
+
+    //The storage backing for our Records
+    let mut store = board::open_store!(p, Irqs);
+
+    let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
+
+    //clear the scratch registers,perhaps move this to profile... todo
+    wd.set_scratch(0, 0);
+    wd.set_scratch(1, 0);
+
+    let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
+
+    // Power-up only: the clock came up as profile 0's. If the saved profile
+    // needs the other family, reboot with a request so the next boot is correct.
+    if boot_req.is_none() && profile::needs_reboot(0, idx) {
+        profile::reboot_into(&mut wd, idx, slot);
+    }
+
+    profile::set_active(idx);
+
+    hdmi::apply_profile();
+
+    if let Some(s) = &rec {
+        hdmi::GENLOCK.store(s.low_latency_en, Ordering::Relaxed);
+    }
 
     spawner.spawn(menu::buttons_task(board::buttons!(p)).unwrap());
 
@@ -100,13 +126,16 @@ async fn main(spawner: Spawner) {
         hdmi::run()
     });
 
-    #[cfg(feature = "console")]
-    let console = Console::new(p.UART1, (p.PIN_20, p.PIN_21), Irqs);
-    #[cfg(not(feature = "console"))]
-    let console = Console;
+    cfg_if::cfg_if! {
+        if #[cfg(all(feature = "console", not(feature = "rev2")))] {
+            let console = Console::new(p.UART1, (p.PIN_20, p.PIN_21), Irqs);
+        } else {
+            let console = Console;
+        }
+    }
 
-    let params = boot_slot.as_ref().map_or(profile::active().params(), slots::params);
-    let actions = Actions::new(params, p.WATCHDOG, p.FLASH);
+    let params = rec.as_ref().map_or(profile::active().params(), Record::params);
+    let actions = Actions::new(params, wd, store, slot).await;
 
     //start async tasks
     spawner.spawn(capture_task(cap).unwrap());

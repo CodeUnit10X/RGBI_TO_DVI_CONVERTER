@@ -95,9 +95,8 @@ use embassy_time::{Instant, Timer};
 /// For everything excluding EGA mode, we capture 4 bits per pixel, the horizontal and vertical
 /// syncs.
 pub const PIN_BASE: usize = crate::board::PIN_BASE;
-pub const PIN_HSYNC: usize = PIN_BASE + 4;
-pub const PIN_VSYNC: usize = PIN_BASE + 5;
-
+pub const PIN_HSYNC: usize = PIN_BASE + crate::board::SYNC_OFF;
+pub const PIN_VSYNC: usize = PIN_BASE + crate::board::SYNC_OFF + 1;
 pub const CLKS_PER_DOT: u32 = 11;
 
 pub const WIDTH: usize = 640;
@@ -348,12 +347,14 @@ impl<const N: usize> Capture<N> {
 
         let timing = common.load_program(&timing_prg.program);
         let sample = common.load_program(&sample_prg.program);
-        let in_pins = [&pins[0], &pins[1], &pins[2], &pins[3], &pins[4], &pins[5]];
+
+        let in_pins: [&Pin<'static, PIO0>; N] = core::array::from_fn(|i| &pins[i]);
+        let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2, 0 elsewhere
 
         // clock_divider defaults to 1: one PIO cycle per sys clock.
         let mut cfg = Config::default();
         cfg.use_program(&timing, &[]);
-        cfg.set_in_pins(&in_pins);
+        cfg.set_in_pins(&in_pins[sync_skip..]);
         cfg.shift_out = ShiftConfig {
             threshold: 32,
             direction: ShiftDirection::Right,
@@ -368,7 +369,7 @@ impl<const N: usize> Capture<N> {
             threshold: 32,
             direction: ShiftDirection::Right,
             auto_fill: true,
-        };
+        };  
         cfg.shift_out = ShiftConfig {
             threshold: 32,
             direction: ShiftDirection::Right,

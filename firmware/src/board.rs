@@ -63,6 +63,11 @@ macro_rules! buttons {
 pub(crate) use buttons;
 
 #[cfg(feature = "rev2")]
+pub const SYNC_OFF: usize = 6;  // HSYNC at PIN_BASE+6, VSYNC at +7
+#[cfg(not(feature = "rev2"))]
+pub const SYNC_OFF: usize = 4;
+
+#[cfg(feature = "rev2")]
 pub const CAPTURE_PINS: usize = 8;
 #[cfg(not(feature = "rev2"))]
 pub const CAPTURE_PINS: usize = 6;

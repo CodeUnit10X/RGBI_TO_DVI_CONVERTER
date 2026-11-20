@@ -17,7 +17,7 @@ use crate::capture::{
     pixel, Command, Frame, Params, CLKS_PER_DOT, CMD, CONSUMER_CONSOLE, FRAMES, LINES, WIDTH,
 };
 
-/// Fewer colour changes per frame than this: not enough detail to calibrate.
+/// Fewer color changes per frame than this: not enough detail to calibrate.
 const MIN_TRANSITIONS: u32 = 400;
 /// Smallest frame-to-frame difference (3 frame pairs) still counted as a
 /// static picture; a blinking cursor stays well below this.

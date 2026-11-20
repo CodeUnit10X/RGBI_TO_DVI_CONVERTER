@@ -40,8 +40,6 @@ use crate::capture::{
 use crate::overlay::{self, OV_LINES, OV_WORDS, OV_X_WORD, OV_Y};
 use crate::profile::{self, Palette};
 
-// ---- Diagnostics (read by the console) --------------------------------------
-
 /// 0 = not started, 1 = entered run(), 2 = clock and reset done,
 /// 3 = HSTX configured, 4 = pins set, 5 = DMA started (running).
 pub static STAGE: AtomicU32 = AtomicU32::new(0);
@@ -895,7 +893,6 @@ fn output_loop(lut: &[u32; 256]) -> ! {
                 bad_frames = 0;
             }
 
-            // Settings the console may have changed since the last frame.
             let genlock = GENLOCK.load(Ordering::Relaxed);
             let period_words = PERIOD_WORDS.load(Ordering::Relaxed);
 

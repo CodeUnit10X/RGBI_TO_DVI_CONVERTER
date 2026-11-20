@@ -9,7 +9,6 @@
 //!    off; try one dot each way and keep whichever shows more content at the
 //!    picture edges. 640-wide content gives no parity information.
 //!
-//! Runs on the console task (it uses the console's frame-store slot).
 
 use embassy_time::{Duration, Instant, Timer};
 
@@ -26,7 +25,7 @@ const MOVING_LIMIT: u32 = 2000;
 const PARITY_TENTHS: u32 = 9;
 
 pub struct Report {
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     pub before: u32,
     pub after: u32,
     /// Stable window width in clocks (0 if the sweep didn't run).

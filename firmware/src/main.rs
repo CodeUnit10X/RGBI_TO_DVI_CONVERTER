@@ -1,5 +1,5 @@
 //! Vintage RGBI -> HDMI (Tandy 1000, CGA/PCjr, C128 80-column):
-//! capture, HDMI output, on-screen menu and calibration console.
+//! capture, HDMI output, on-screen menu.
 //!
 
 
@@ -18,26 +18,15 @@ mod actions;
 mod ui;
 mod save;
 
-cfg_if::cfg_if! {
-    if #[cfg(all(feature = "console", not(feature = "rev2")))] {
-        mod console;
-    } else {
-        #[path = "console_off.rs"]
-        mod console;
-    }
-}
-
 use core::sync::atomic::Ordering;
 use capture::*;
-use console::*;
 use embassy_executor::Spawner;
 use embassy_rp::{bind_interrupts, i2c};
 use embassy_rp::block::ImageDef;
 use embassy_rp::clocks::{ClockConfig, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
-use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0, UART1};
+use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
-use embassy_rp::uart::{BufferedInterruptHandler};
 use embassy_rp::multicore::{spawn_core1, Stack};
 use embassy_rp::watchdog::Watchdog;
 use panic_halt as _;
@@ -52,7 +41,6 @@ pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioIrq<PIO0>;
-    UART1_IRQ => BufferedInterruptHandler<UART1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
@@ -126,19 +114,11 @@ async fn main(spawner: Spawner) {
         hdmi::run()
     });
 
-    cfg_if::cfg_if! {
-        if #[cfg(all(feature = "console", not(feature = "rev2")))] {
-            let console = Console::new(p.UART1, (p.PIN_20, p.PIN_21), Irqs);
-        } else {
-            let console = Console;
-        }
-    }
-
     let params = rec.as_ref().map_or(profile::active().params(), Record::params);
     let actions = Actions::new(params, wd, store, slot).await;
 
     //start async tasks
     spawner.spawn(capture_task(cap).unwrap());
-    spawner.spawn(ui_task(console, actions).unwrap());
+    spawner.spawn(ui_task(actions).unwrap());
 }
 

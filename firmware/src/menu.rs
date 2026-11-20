@@ -1,8 +1,6 @@
 //! On-screen menu and 5-way direction switch.
 //!
 //! The switch task debounces five active-low inputs and sends key events;
-//! the console task owns the menu (it already owns the settings and the
-//! calibration), handles keys, and redraws the overlay.
 //!
 //! Items: System (pick a machine profile, PRESS to switch), Calibrate,
 //! H/V position, Low latency (genlock on/off), Load and Save, Exit
@@ -24,7 +22,7 @@ use crate::board::RECORD_COUNT;
 use crate::save::Record;
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Key {
+pub enum Button {
     Up,
     Down,
     Left,
@@ -32,7 +30,7 @@ pub enum Key {
     Press,
 }
 
-pub static KEYS: Channel<CriticalSectionRawMutex, Key, 8> = Channel::new();
+pub static BUTTONS: Channel<CriticalSectionRawMutex, Button, 8> = Channel::new();
 
 /// Diagnostics for the console's `b` command: raw (undebounced) pin levels
 /// as seen at each poll (bit i = 1 while pin i reads low) and how many times
@@ -54,7 +52,7 @@ pub static BTN_EDGES: [AtomicU32; 5] = [
 /// Directions auto-repeat every 120 ms after 400 ms.
 #[embassy_executor::task]
 pub async fn buttons_task(pins: [Input<'static>; 5]) -> ! {
-    const KEYMAP: [Key; 5] = [Key::Up, Key::Down, Key::Left, Key::Right, Key::Press];
+    const KEYMAP: [Button; 5] = [Button::Up, Button::Down, Button::Left, Button::Right, Button::Press];
     const POLL_MS: u32 = 5;
     const MAX: u8 = 8;
     let mut level = [0u8; 5];
@@ -82,14 +80,14 @@ pub async fn buttons_task(pins: [Input<'static>; 5]) -> ! {
             if !down[i] && level[i] == MAX {
                 down[i] = true;
                 held_ms[i] = 0;
-                let _ = KEYS.try_send(KEYMAP[i]);
+                let _ = BUTTONS.try_send(KEYMAP[i]);
             } else if down[i] && level[i] == 0 {
                 down[i] = false;
             } else if down[i] {
                 held_ms[i] += POLL_MS;
                 let repeat = i < 4 && held_ms[i] >= 400 && (held_ms[i] - 400) % 120 == 0;
                 if repeat {
-                    let _ = KEYS.try_send(KEYMAP[i]);
+                    let _ = BUTTONS.try_send(KEYMAP[i]);
                 }
             }
         }
@@ -194,9 +192,9 @@ impl Menu {
         hdmi::GENLOCK.store(!on, Ordering::Relaxed);
     }
 
-    pub fn key(&mut self, k: Key, p: &mut Params) -> Action {
+    pub fn key(&mut self, k: Button, p: &mut Params) -> Action {
         if !self.open {
-            if k == Key::Press {
+            if k == Button::Press {
                 self.open = true;
                 self.cursor = CALIBRATE;
                 self.sel = self.active;
@@ -205,10 +203,10 @@ impl Menu {
             return Action::None;
         }
         match k {
-            Key::Up => self.cursor = (self.cursor + ITEMS - 1) % ITEMS,
-            Key::Down => self.cursor = (self.cursor + 1) % ITEMS,
-            Key::Left | Key::Right => {
-                let d: i32 = if k == Key::Right { 1 } else { -1 };
+            Button::Up => self.cursor = (self.cursor + ITEMS - 1) % ITEMS,
+            Button::Down => self.cursor = (self.cursor + 1) % ITEMS,
+            Button::Left | Button::Right => {
+                let d: i32 = if k == Button::Right { 1 } else { -1 };
                 match self.cursor {
                     SYSTEM => {
                         let n = PROFILES.len() as i32;
@@ -232,7 +230,7 @@ impl Menu {
                     _ => {}
                 }
             }
-            Key::Press => match self.cursor {
+            Button::Press => match self.cursor {
                 SYSTEM => {
                     if self.sel != self.active {
                         self.msg = if profile::needs_reboot(self.active, self.sel) {

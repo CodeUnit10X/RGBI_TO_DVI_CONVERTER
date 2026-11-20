@@ -50,6 +50,7 @@ pub async fn boot_choice<S: RecordStore>(
 /// grow from the end of storage down reducing
 /// the max number of save records
 #[derive(Default)]
+#[allow(dead_code)]
 pub struct ControlRecord {
     pub last_rec: u16,
     pad: [u8; 14],
@@ -129,6 +130,7 @@ pub struct EepromStore<T: Instance + 'static> {
 }
 
 impl<T: Instance + 'static> EepromStore<T> {
+    #[allow(dead_code)]
     const PAGE_SIZE: u32 = 16;
 
     pub fn new(
@@ -192,7 +194,7 @@ impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
         if idx >= MAX_COUNT {
             return Ok((None, None))
         }
-        let rec = self.load(idx as usize).await.unwrap_or(None);
+        let rec = self.load(idx).await.unwrap_or(None);
         let slot =  rec.as_ref().map(|_| idx);
         Ok((slot, rec))
     }

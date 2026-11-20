@@ -78,7 +78,7 @@
 //! Frames are 640 x 240 at 4 bpp: 200 active lines + 20 border lines above
 //! and below, so line doubling gives exactly 640 x 480.
 //! Four frame buffers are shared by the capture task, the HDMI output
-//! (core 1) and the console.
+//! (core 1).
 
 use core::cell::UnsafeCell;
 
@@ -118,7 +118,7 @@ pub struct Params {
 
 pub enum Command {
     Start(Params),
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     Stop,
 }
 
@@ -141,7 +141,7 @@ pub fn to_cga(n: u8) -> u8 {
 }
 
 // ---------------------------------------------------------------------------
-// Frame store: 1 producer (capture), 2 consumers (HDMI, console)
+// Frame store: 1 producer (capture), 1 consumer (DVI)
 // ---------------------------------------------------------------------------
 
 /// Consumer slots for `FrameStore::acquire`.
@@ -512,26 +512,6 @@ fn now_us() -> u64 {
     Instant::now().as_micros()
 }
 
-#[cfg(feature = "console")]
-pub struct Probe {
-    pub hsync_inverted: bool,
-    pub vsync_inverted: bool,
-    pub hsync_hz: f32, // 0.0 if no signal
-    pub vsync_hz: f32,
-}
-
-#[cfg(feature = "console")]
-/// Busy-polls for ~0.7 s. Stop capture first (the console does this).
-pub fn probe() -> Probe {
-    let (hsync_inverted, vsync_inverted) = detect_sync_polarity();
-    Probe {
-        hsync_inverted,
-        vsync_inverted,
-        hsync_hz: measure_rate(PIN_HSYNC, 100_000),
-        vsync_hz: measure_rate(PIN_VSYNC, 500_000),
-    }
-}
-
 /// Detect sync polarity and set the pad inversion to match, so the PIO
 /// programs never change. Busy-polls ~100 ms; call while capture is idle.
 pub fn detect_sync_polarity() -> (bool, bool) {
@@ -551,27 +531,4 @@ fn detect_inverted(n: usize) -> bool {
     let inv = hi * 2 > total;
     set_invert(n, inv);
     inv
-}
-#[cfg(feature = "console")]
-fn measure_rate(n: usize, window_us: u64) -> f32 {
-    let t0 = now_us();
-    let (mut first, mut last, mut edges) = (0u64, 0u64, 0u32);
-    let mut prev = read_pin(n);
-    while now_us() - t0 < window_us {
-        let v = read_pin(n);
-        if v && !prev {
-            let t = now_us();
-            if edges == 0 {
-                first = t;
-            }
-            last = t;
-            edges += 1;
-        }
-        prev = v;
-    }
-    if edges < 2 || last == first {
-        0.0
-    } else {
-        (edges - 1) as f32 * 1e6 / (last - first) as f32
-    }
 }

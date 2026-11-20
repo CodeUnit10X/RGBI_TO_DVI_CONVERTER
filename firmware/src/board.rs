@@ -3,17 +3,13 @@
 //! Default build: the tandy2hdmi PCB.
 //!   cargo build --release --feature rev2      Current R2 boards
 //!   cargo build --release --feature rev1      Current R1 boards
-//!   cargo build --release --features feather  Adafruit Feather RP2350 + HSTX adapter test rig
-//!   cargo build --release --features proto    Prototype  R1 soldered on a PCB (Pico DVI sock wiring)
 //!
 
 const _: () = assert!(
     cfg!(feature = "rev1") as u8
         + cfg!(feature = "rev2") as u8
-        + cfg!(feature = "proto") as u8
-        + cfg!(feature = "feather") as u8
         <= 1,
-    "enable at most one board feature: rev1, rev2, proto or feather"
+    "enable at most one board feature: rev1, rev2"
 );
 
 /// The mutli directional switch mapping in the order menu.rs expects: up, down, left,
@@ -38,24 +34,6 @@ macro_rules! buttons {
             Input::new($p.PIN_6, Pull::Up),  // left
             Input::new($p.PIN_10, Pull::Up), // right
             Input::new($p.PIN_7, Pull::Up),  // press
-        ];
-        //  Prototype R1
-        #[cfg(feature = "proto")]
-        let b = [
-            Input::new($p.PIN_8, Pull::Up),  // up
-            Input::new($p.PIN_26, Pull::Up), // down
-            Input::new($p.PIN_10, Pull::Up), // left
-            Input::new($p.PIN_9, Pull::Up),  // right
-            Input::new($p.PIN_27, Pull::Up), // press
-        ];
-        // breadboard test
-        #[cfg(feature = "feather")]
-        let b = [
-            Input::new($p.PIN_1, Pull::Up),  // up
-            Input::new($p.PIN_0, Pull::Up),  // down
-            Input::new($p.PIN_8, Pull::Up),  // left
-            Input::new($p.PIN_3, Pull::Up),  // right
-            Input::new($p.PIN_2, Pull::Up),  // press
         ];
         b
     }};
@@ -90,7 +68,7 @@ macro_rules! capture_pins {
             $common.make_pio_pin($p.PIN_6), // HSYNC
             $common.make_pio_pin($p.PIN_7), // VSYNC
         ];
-        #[cfg(any(feature = "rev1", feature = "proto"))]
+        #[cfg(feature = "rev1")]
         let pins = [
             $common.make_pio_pin($p.PIN_0), // R
             $common.make_pio_pin($p.PIN_1), // G
@@ -98,15 +76,6 @@ macro_rules! capture_pins {
             $common.make_pio_pin($p.PIN_3), // I
             $common.make_pio_pin($p.PIN_4), // HSYNC
             $common.make_pio_pin($p.PIN_5), // VSYNC
-        ];
-        #[cfg(feature = "feather")]
-        let pins = [
-            $common.make_pio_pin($p.PIN_24),
-            $common.make_pio_pin($p.PIN_25),
-            $common.make_pio_pin($p.PIN_26),
-            $common.make_pio_pin($p.PIN_27),
-            $common.make_pio_pin($p.PIN_28),
-            $common.make_pio_pin($p.PIN_29),
         ];
         pins
     }};
@@ -167,28 +136,15 @@ pub(crate) use open_store;
 
 /// TMDS lane (0 = blue / D0, 1 = green / D1, 2 = red / D2) -> HSTX output bit
 /// (bit n = GP12 + n). The clock is on bits 2 and 3 (GP14/15) on every board.
-///   Prototype/R1: D0 on GP12/13, D2 on GP16/17, D1 on GP18/19.
-///   Adafruit Feather HSTX port: D2 on GP12/13, D1 on GP16/17, D0 on GP18/19.
-#[cfg(not(feature = "feather"))]
+/// Currently rev 1 and 2 use the same mapping, some prototypes used to require
+/// different mappings.
 pub const LANE_TO_BIT: [usize; 3] = [0, 6, 4];
-#[cfg(feature = "feather")]
-pub const LANE_TO_BIT: [usize; 3] = [6, 4, 0];
 
 /// True when every HSTX pair is wired with + and - swapped PCBs:
-/// the net labels D0+/D0- etc. are swapped at U1 so the pairs route without
-/// crossing). The INV bit then goes on the even pin of each pair instead of the
-/// odd one. The Feather and the prototype are wired as normal
-cfg_if::cfg_if! {
-        if #[cfg(any(feature = "rev1", feature = "rev2"))] {
-            pub const SWAP_POLARITY: bool = true;
-        } else {
-            pub const SWAP_POLARITY: bool = false;
-        }
-    }
+/// the net labels D0+/D0- etc. Can be inverted for boards like the
+/// feather.
+pub const SWAP_POLARITY: bool = true;
 
 /// First of the six capture pins (R, G, B, I, HSYNC, VSYNC): GP0 on the PCB and
-/// the prototype, GP24 on the Feather (D24, D25, A0, A1, A2, A3).
-#[cfg(not(feature = "feather"))]
+/// the prototype
 pub const PIN_BASE: usize = 0;
-#[cfg(feature = "feather")]
-pub const PIN_BASE: usize = 24;

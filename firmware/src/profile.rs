@@ -11,15 +11,14 @@
 //!   * 14.31818 MHz (Tandy, CGA, PCjr, Plantronics)  -> 157.5 MHz
 //!   * 16.000 MHz   (C128 VDC)                       -> 176.0 MHz
 //!
-//! clk_sys cannot change while embassy's clock tree (UART baud, timers) is
+//! clk_sys cannot change while embassy's clock tree (timers) is
 //! running, so switching between the two clock families reboots the chip: the
 //! chosen profile is stored in watchdog scratch register 0, which survives a
 //! watchdog reset, and `main` reads it before configuring the clocks. Switching
 //! between profiles that share a clock and palette is done live.
 //!
 //! Numbers marked "nominal" come from the machine's CRTC register values, not
-//! from a measurement: check them with the console `s` command and the
-//! `hdelay`/`vskip` keys on the real machine, then update the table.
+//! from a measurement.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -28,10 +27,10 @@ use embassy_rp::watchdog::Watchdog;
 use crate::board;
 use crate::capture::{Params, CLKS_PER_DOT};
 
-/// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes colour.
+/// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes color.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Palette {
-    /// 16-colour RGBI as on CGA: intensity adds 0x55, colour 6 is brown.
+    /// 16-color RGBI as on CGA: intensity adds 0x55, color 6 is brown.
     Cga,
 }
 
@@ -48,17 +47,17 @@ pub struct Profile {
     pub post_div1: u32,
     pub post_div2: u32,
     /// Expected sync rates, for the console `s` report.
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     pub hsync_hz: f32,
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     pub vsync_hz: f32,
     /// Total lines per source frame (sets the genlock period).
     pub lines: u32,
     /// Active picture lines, and the row of the 240-line capture window where
     /// active line 0 falls (20 = 20 border rows above it).
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     pub active_lines: i32,
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+    #[allow(dead_code)]
     pub border: i32,
     /// Whole dots from the HSYNC leading edge to the first active dot, and
     /// HSYNC edges to skip after the VSYNC leading edge. See `params`.
@@ -80,8 +79,9 @@ impl Profile {
             vskip: self.vskip,
         }
     }
-    #[cfg_attr(not(feature = "console"), allow(dead_code))]
+
     /// First and last capture-window rows that hold picture (inclusive).
+    #[allow(dead_code)]
     pub fn active_rows(&self) -> (i32, i32) {
         let top = self.border.max(0);
         let bot = (self.border + self.active_lines - 1).min(crate::capture::LINES as i32 - 1);

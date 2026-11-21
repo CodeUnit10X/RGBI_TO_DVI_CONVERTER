@@ -5,6 +5,7 @@ use embassy_rp::i2c::{I2c, SclPin, SdaPin, Instance};
 use embassy_time::{Duration, Instant, Timer};
 use crate::capture::Params;
 use crate::{hdmi, profile};
+use crate::board::storage::{EEPROM_BYTES, PAGE_SIZE};
 
 // save.rs
 #[cfg(feature = "rev2")]
@@ -167,7 +168,7 @@ impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
     async fn store_last(&mut self, record_id: u16) -> Result<(), ()> {
         //this needs to be calculated at start up from board specific
         //paramters, hard code for now todo
-        let byte_addr: u16 = 0x7f0; //page 127 * 16
+        let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; //last page
         let dev = self.dev_address | (byte_addr >> 8) as u8;
         let word = byte_addr as u8;
         //write the latest/last page to our control record
@@ -182,9 +183,9 @@ impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
     /// we only use the last record saved, but the control block may
     /// expand in the future
     async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), ()> {
-        let byte_addr: u16 = 0x7f0; //page 127 * 16
+        let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE;
         let dev = self.dev_address | (byte_addr >> 8) as u8;
-        let mut payload = [0u8; 16];
+        let mut payload = [0u8; PAGE_SIZE as usize];
         self.bus
             .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
             .await
@@ -201,10 +202,10 @@ impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
 
     async fn load(&mut self, slot: usize) -> Result<Option<Record>, ()> {
         if slot >= 64 { return Err(()); }
-        let byte_addr = (slot * 16) as u16;
+        let byte_addr = (slot * PAGE_SIZE as usize) as u16;
         let dev = self.dev_address | (byte_addr >> 8) as u8;
 
-        let mut payload = [0u8; 16];
+        let mut payload = [0u8; PAGE_SIZE as usize];
         self.bus
             .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
             .await
@@ -214,11 +215,11 @@ impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
 
     async fn store(&mut self, slot: usize, profile: &Record) -> Result<(), ()> {
         if slot >= 64 { return Err(()); }
-        let byte_addr = (slot * 16) as u16;
+        let byte_addr = (slot * PAGE_SIZE as usize) as u16;
         let dev = self.dev_address | (byte_addr >> 8) as u8;
         let word = byte_addr as u8;
 
-        let mut frame = [0u8; 17];
+        let mut frame = [0u8; PAGE_SIZE as usize + 1];
         frame[0] = word;
         profile.write_to((&mut frame[1..]).try_into().unwrap());
 

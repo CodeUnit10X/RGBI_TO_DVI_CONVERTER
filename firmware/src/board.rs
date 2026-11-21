@@ -88,6 +88,15 @@ cfg_if::cfg_if! {
                 /// 7-bit I2C address of the EEPROM. On the 24C08/24C16 the A2..A0 pins
                 /// are ignored (they become block-select bits), so this is always 0x50.
                 pub const I2C_ADDR: u8 = 0x50;
+                /// Usable size in bytes. Final boards: Microchip 24LC08BT (1 KB). The
+                /// prototype's AT24C16 is 2 KB, but using only the first 1 KB is fine.
+                pub const EEPROM_BYTES: u16 = 1024;
+                /// Page write buffer, 16 bytes on both parts. A single write must not
+                /// cross a page boundary.
+                pub const PAGE_SIZE: u16 = 16;
+                /// Longest internal write cycle (5 ms on both parts).
+                #[allow(dead_code)]
+                pub const WRITE_MS: u64 = 5;
             }
         } else {
             pub mod storage {

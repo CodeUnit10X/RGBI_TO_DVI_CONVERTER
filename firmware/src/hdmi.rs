@@ -31,6 +31,8 @@ use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use embassy_rp::pac;
+use embassy_rp::pac::DMA;
+use embassy_rp::pac::dma::regs::{ChTransCount, ChanAbort, CtrlTrig};
 use embassy_time::Instant;
 
 use crate::capture::{
@@ -59,13 +61,6 @@ pub static FIRST_LATE: AtomicU32 = AtomicU32::new(0);
 pub static DBG: AtomicU32 = AtomicU32::new(0);
 /// Times a DMA abort did not complete during a rebuild (should stay 0).
 pub static ABORT_FAIL: AtomicU32 = AtomicU32::new(0);
-/// Registers captured at the latest stall, before the rebuild, so the console
-/// can show what a stuck output looks like: HSTX CSR, HSTX FIFO status, then
-/// read address, transfer count and control of channels 10 and 11, then
-/// CLK_HSTX_CTRL, RESETS.RESET, RESETS.RESET_DONE, and the first word the
-/// stuck channel would send. Entries 0..12 are from the first stall after a
-/// healthy period, 12..24 from the latest stall.
-pub static SNAP: [AtomicU32; 24] = [const { AtomicU32::new(0) }; 24];
 
 /// 1 while showing black because no new frames are arriving.
 pub static NO_SIGNAL: AtomicU32 = AtomicU32::new(0);
@@ -264,14 +259,6 @@ const HSTX_BIT0: usize = 0x04; // BIT0..BIT7 at 0x04..0x20
 const HSTX_EXPAND_SHIFT: usize = 0x24;
 const HSTX_EXPAND_TMDS: usize = 0x28;
 const HSTX_FIFO_ADDR: u32 = 0x5060_0004;
-
-const DMA_BASE: usize = 0x5000_0000;
-const DMA_READ_ADDR: usize = 0x00;
-const DMA_WRITE_ADDR: usize = 0x04;
-const DMA_TRANS_COUNT: usize = 0x08;
-const DMA_CTRL_TRIG: usize = 0x0C;
-const DMA_AL1_CTRL: usize = 0x10; // same as CTRL, but writing doesn't trigger
-const DMA_CTRL_BUSY: u32 = 1 << 26;
 const DREQ_HSTX: u32 = 52;
 
 /// DMA channels used by the output (claimed from embassy in main.rs).
@@ -288,11 +275,6 @@ unsafe fn hstx_w(off: usize, v: u32) {
     write_volatile((HSTX_CTRL_BASE + off) as *mut u32, v);
 }
 
-#[inline(always)]
-fn dma_reg(ch: usize, off: usize) -> *mut u32 {
-    (DMA_BASE + ch * 0x40 + off) as *mut u32
-}
-
 // ---- Palette ----------------------------------------------------------------
 
 /// Standard CGA/Tandy colours by IRGB index (colour 6 is brown).
@@ -306,7 +288,7 @@ fn rgb565(c: u32) -> u32 {
     ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 }
 
-/// Colour of one captured nibble under `palette`.
+/// Color of one captured nibble under `palette`.
 fn nibble_colour(palette: Palette, n: u8) -> u32 {
     let c = to_cga(n);
     match palette {
@@ -393,7 +375,8 @@ fn capture_write_pos() -> Option<(usize, i32)> {
     if !dma_busy(CAPTURE_DMA_CH) {
         return None;
     }
-    let wa = unsafe { read_volatile(dma_reg(CAPTURE_DMA_CH, DMA_WRITE_ADDR)) };
+
+    let wa = DMA.ch(CAPTURE_DMA_CH).write_addr().read();
     let base = FRAMES.base_addr();
     if wa < base {
         return None;
@@ -570,66 +553,54 @@ fn init_pins() {
     }
 }
 
-unsafe fn dma_setup(ch: usize, chain_to: usize, list: &[u32]) {
+fn dma_setup(ch: usize, chain_to: usize, list: &[u32]) {
     let ctrl = 1                    // EN
         | (1 << 1)                  // HIGH_PRIORITY
         | (2 << 2)                  // DATA_SIZE = word
         | (1 << 4)                  // INCR_READ
         | ((chain_to as u32) << 13) // CHAIN_TO
         | (DREQ_HSTX << 17);        // TREQ_SEL
-    write_volatile(dma_reg(ch, DMA_READ_ADDR), list.as_ptr() as u32);
-    write_volatile(dma_reg(ch, DMA_WRITE_ADDR), HSTX_FIFO_ADDR);
-    write_volatile(dma_reg(ch, DMA_TRANS_COUNT), list.len() as u32);
-    write_volatile(dma_reg(ch, DMA_AL1_CTRL), ctrl);
+
+    DMA.ch(ch).read_addr().write_value(list.as_ptr() as u32);
+    DMA.ch(ch).write_addr().write_value(HSTX_FIFO_ADDR);
+    DMA.ch(ch).trans_count().write_value(ChTransCount(list.len() as u32));
+    DMA.ch(ch).al1_ctrl().write_value(ctrl);
 }
 
 #[inline(always)]
 fn dma_busy(ch: usize) -> bool {
-    unsafe { read_volatile(dma_reg(ch, DMA_CTRL_TRIG)) & DMA_CTRL_BUSY != 0 }
+    DMA.ch(ch).ctrl_trig().read().busy()
 }
 
 #[inline(always)]
-unsafe fn dma_load(ch: usize, addr: *const u32, count: usize) {
-    write_volatile(dma_reg(ch, DMA_READ_ADDR), addr as u32);
-    write_volatile(dma_reg(ch, DMA_TRANS_COUNT), count as u32);
+fn dma_load(ch: usize, addr: *const u32, count: usize) {
+    DMA.ch(ch).read_addr().write_value(addr as u32);
+    DMA.ch(ch).trans_count().write_value(ChTransCount(count as u32));
 }
 
-/// Record the output pipeline's registers in SNAP[base..base + 12].
-unsafe fn take_snapshot(base: usize) {
-    let rd = |a: usize| read_volatile(a as *const u32);
-    SNAP[base].store(rd(HSTX_CTRL_BASE + HSTX_CSR), Ordering::Relaxed);
-    SNAP[base + 1].store(rd(0x5060_0000), Ordering::Relaxed);
-    for (k, c) in [CH_PING, CH_PONG].iter().enumerate() {
-        SNAP[base + 2 + 3 * k].store(rd(DMA_BASE + c * 0x40), Ordering::Relaxed);
-        SNAP[base + 3 + 3 * k].store(rd(DMA_BASE + c * 0x40 + 0x08), Ordering::Relaxed);
-        SNAP[base + 4 + 3 * k].store(rd(DMA_BASE + c * 0x40 + 0x10), Ordering::Relaxed);
-    }
-    SNAP[base + 8].store(pac::CLOCKS.clk_hstx_ctrl().read().0, Ordering::Relaxed);
-    SNAP[base + 9].store(pac::RESETS.reset().read().0, Ordering::Relaxed);
-    SNAP[base + 10].store(pac::RESETS.reset_done().read().0, Ordering::Relaxed);
-    let ra = rd(DMA_BASE + CH_PING * 0x40);
-    SNAP[base + 11].store(rd(ra as usize & !3), Ordering::Relaxed);
-}
+
 
 /// Rebuild the output pipeline from a known state: abort both DMA channels,
 /// reset and reconfigure the HSTX, and restart the ping-pong chain on a blank
 /// line. Called by the output loop at a frame boundary.
 unsafe fn restart_output() -> bool {
-    const DMA_CHAN_ABORT: usize = DMA_BASE + 0x444;
     const BOTH: u32 = (1 << CH_PING) | (1 << CH_PONG);
     DBG.store(10, Ordering::Relaxed);
     // Stop both channels the way the SDK's dma_channel_cleanup() does: disable
     // them and point each one's chain at itself so that nothing can retrigger
     // the other while they are being aborted, then abort.
-    write_volatile(dma_reg(CH_PING, DMA_AL1_CTRL), (CH_PING as u32) << 13);
-    write_volatile(dma_reg(CH_PONG, DMA_AL1_CTRL), (CH_PONG as u32) << 13);
+    DMA.ch(CH_PING).al1_ctrl().write_value((CH_PING as u32) << 13);
+    DMA.ch(CH_PONG).al1_ctrl().write_value((CH_PONG as u32) << 13);
+
     DBG.store(11, Ordering::Relaxed);
-    write_volatile(DMA_CHAN_ABORT as *mut u32, BOTH);
+
+    pac::DMA.chan_abort().write_value(ChanAbort(BOTH));
     // Bounded: never hang the output loop waiting for the abort to finish.
     let mut n = 100_000u32;
-    while read_volatile(DMA_CHAN_ABORT as *const u32) != 0 && n > 0 {
+    while pac::DMA.chan_abort().read().0 & BOTH != 0 && n > 0 {
         n -= 1;
     }
+
     let mut ok = n > 0;
     if !ok {
         ABORT_FAIL.fetch_add(1, Ordering::Relaxed);
@@ -656,8 +627,9 @@ unsafe fn restart_output() -> bool {
     dma_setup(CH_PING, CH_PONG, first);
     dma_setup(CH_PONG, CH_PING, first);
     DBG.store(14, Ordering::Relaxed);
-    let ctrl = read_volatile(dma_reg(CH_PING, DMA_AL1_CTRL));
-    write_volatile(dma_reg(CH_PING, DMA_CTRL_TRIG), ctrl);
+    let ctrl = DMA.ch(CH_PING).al1_ctrl().read();
+    DMA.ch(CH_PING).ctrl_trig().write_value(CtrlTrig(ctrl));
+
     DBG.store(15, Ordering::Relaxed);
     ok
 }
@@ -682,13 +654,13 @@ pub fn run() -> ! {
 
     // Ping and pong start with two blank lines.
     let first = &BACK_PORCH[FINE_STEP as usize];
-    unsafe {
-        dma_setup(CH_PING, CH_PONG, first);
-        dma_setup(CH_PONG, CH_PING, first);
-        // Start ping by writing its control word to the triggering alias.
-        let ctrl = read_volatile(dma_reg(CH_PING, DMA_AL1_CTRL));
-        write_volatile(dma_reg(CH_PING, DMA_CTRL_TRIG), ctrl);
-    }
+
+    dma_setup(CH_PING, CH_PONG, first);
+    dma_setup(CH_PONG, CH_PING, first);
+    // Start ping by writing its control word to the triggering alias.
+    let ctrl = DMA.ch(CH_PING).al1_ctrl().read();
+    DMA.ch(CH_PING).ctrl_trig().write_value(CtrlTrig(ctrl));
+
     STAGE.store(5, Ordering::Relaxed);
 
     output_loop(&lut)
@@ -779,12 +751,7 @@ fn output_loop(lut: &[u32; 256]) -> ! {
             }
         }
         if stalled {
-            unsafe {
-                if stall_streak == 0 {
-                    take_snapshot(0);
-                }
-                take_snapshot(12);
-            }
+
             stall_streak += 1;
             if stall_streak >= 2 {
                 // Rebuilding the pipeline again and again didn't help: also
@@ -854,7 +821,7 @@ fn output_loop(lut: &[u32; 256]) -> ! {
             }
         }
 
-        unsafe { dma_load(ch, addr, count) };
+        dma_load(ch, addr, count);
         let other = if ch == CH_PING { CH_PONG } else { CH_PING };
         if !dma_busy(other) {
             LATE.fetch_add(1, Ordering::Relaxed);

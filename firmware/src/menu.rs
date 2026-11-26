@@ -6,7 +6,7 @@
 //! H/V position, Low latency (genlock on/off), Load and Save, Exit
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::Ordering;
 
 use embassy_rp::gpio::Input;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -32,18 +32,6 @@ pub enum Button {
 
 pub static BUTTONS: Channel<CriticalSectionRawMutex, Button, 8> = Channel::new();
 
-/// Diagnostics for the console's `b` command: raw (undebounced) pin levels
-/// as seen at each poll (bit i = 1 while pin i reads low) and how many times
-/// each pin changed level.
-pub static BTN_RAW: AtomicU8 = AtomicU8::new(0);
-pub static BTN_EDGES: [AtomicU32; 5] = [
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-    AtomicU32::new(0),
-];
-
 /// Poll the switch every 5 ms. Each line is debounced with an integrator in
 /// both directions: it counts up while the pin reads low and down while it
 /// reads high, and only changes state at the ends of its range (8 samples =
@@ -61,14 +49,11 @@ pub async fn buttons_task(pins: [Input<'static>; 5]) -> ! {
     let mut last_low = [false; 5];
     loop {
         Timer::after_millis(POLL_MS as u64).await;
-        let mut raw = 0u8;
         for (i, pin) in pins.iter().enumerate() {
             let low = pin.is_low();
             if low != last_low[i] {
                 last_low[i] = low;
-                BTN_EDGES[i].fetch_add(1, Ordering::Relaxed);
             }
-            raw |= (low as u8) << i;
             if low {
                 if level[i] < MAX {
                     level[i] += 1;
@@ -91,11 +76,9 @@ pub async fn buttons_task(pins: [Input<'static>; 5]) -> ! {
                 }
             }
         }
-        BTN_RAW.store(raw, Ordering::Relaxed);
     }
 }
 
-/// What the console should do after a key.
 pub enum Action {
     None,
     /// Settings changed: restart capture with them.
@@ -166,7 +149,6 @@ impl Menu {
         self.records = records;
     }
 
-    /// The console switched profile: new defaults for the position readouts.
     pub fn set_system(&mut self, idx: usize, defaults: Params) {
         self.active = idx;
         self.sel = idx;
@@ -275,6 +257,8 @@ impl Menu {
         self.msg = if r.result == "ok" {
             if r.parity.starts_with("was one") {
                 "Calibrated: fixed 1 dot"
+            } else if r.parity.starts_with("dot check failed") {
+                "Calibrated, dot unsure"
             } else {
                 "Calibrated OK"
             }

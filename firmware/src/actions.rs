@@ -76,8 +76,18 @@ impl Actions {
         wait_frame(n, 500).await.map(|(_, n)| n)
     }
 
+    /// Re-detect sync polarity, then restart capture with the current params.
+    pub async fn redetect(&mut self) -> Option<u32> {
+        CMD.signal(Command::Redetect(self.params));
+        Timer::after_millis(150).await; // detection busy-polls ~100 ms
+        let n = FRAMES.frame_count();
+        wait_frame(n, 500).await.map(|(_, n)| n)
+    }
+
+
     pub async fn calibrate(&mut self) -> calibrate::Report {
-        calibrate::calibrate(&mut self.params, &mut *self.snap).await
+        let default_hdelay = profile::active().params().hdelay;
+        calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await
     }
 
     /// Live profile switch (clock and palette unchanged).

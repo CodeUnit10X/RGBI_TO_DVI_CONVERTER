@@ -3,7 +3,7 @@ use embassy_time::{Duration, Timer, WithTimeout};
 use crate::actions::Actions;
 use crate::menu::{self, Menu};
 use crate::{hdmi, profile};
-use crate::capture::{detect_sync_polarity, Command, CMD};
+use crate::capture::{Command, CMD};
 
 async fn switch_system(a: &mut Actions, menu: &mut Menu, idx: usize) {
     if profile::needs_reboot(profile::active_index(), idx) {
@@ -47,9 +47,9 @@ async fn run_calibration(a: &mut Actions, menu: &mut Menu) {
     let r = a.calibrate().await;
     menu.calibrated(&r);
 }
+
 #[embassy_executor::task]
 pub async fn ui_task(mut a: Actions) -> ! {
-    detect_sync_polarity();
     a.restart().await;
     Timer::after_millis(100).await;
 
@@ -96,6 +96,7 @@ pub async fn ui_task(mut a: Actions) -> ! {
         let signal = hdmi::NO_SIGNAL.load(Ordering::Relaxed) == 0;
         if signal && !had_signal {
             Timer::after_millis(1000).await;
+            a.redetect().await;
             run_calibration(&mut a, &mut menu).await;
             if menu.open {
                 menu.render(&a.params);

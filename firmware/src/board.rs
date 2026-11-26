@@ -1,14 +1,14 @@
 //! Board specific configurations
 //!
 //! Default build: the tandy2hdmi PCB.
-//!   cargo build --release --feature rev2      Current R2 boards
-//!   cargo build --release --feature rev1      Current R1 boards
+//!   cargo build --release --features rev2      Current R2 boards
+//!   cargo build --release --features rev1      Current R1 boards
 //!
 
 const _: () = assert!(
     cfg!(feature = "rev1") as u8
         + cfg!(feature = "rev2") as u8
-        <= 1,
+        == 1,
     "enable at most one board feature: rev1, rev2"
 );
 
@@ -85,8 +85,7 @@ pub(crate) use capture_pins;
 cfg_if::cfg_if! {
         if #[cfg(feature = "rev2")] {
             pub mod storage {
-                /// 7-bit I2C address of the EEPROM. On the 24C08/24C16 the A2..A0 pins
-                /// are ignored (they become block-select bits), so this is always 0x50.
+                /// 7-bit I2C address of the EEPROM. 
                 pub const I2C_ADDR: u8 = 0x50;
                 /// Usable size in bytes. Final boards: Microchip 24LC08BT (1 KB). The
                 /// prototype's AT24C16 is 2 KB, but using only the first 1 KB is fine.
@@ -95,7 +94,6 @@ cfg_if::cfg_if! {
                 /// cross a page boundary.
                 pub const PAGE_SIZE: u16 = 16;
                 /// Longest internal write cycle (5 ms on both parts).
-                #[allow(dead_code)]
                 pub const WRITE_MS: u64 = 5;
             }
         } else {

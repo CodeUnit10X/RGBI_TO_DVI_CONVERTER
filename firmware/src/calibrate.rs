@@ -13,7 +13,7 @@
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::capture::{
-    pixel, Command, Frame, Params, CLKS_PER_DOT, CMD, CONSUMER_CONSOLE, FRAMES, LINES, WIDTH,
+    pixel, Command, Frame, Params, CLKS_PER_DOT, CMD, CONSUMER_CALIBRATE, FRAMES, LINES, WIDTH,
 };
 
 /// Fewer color changes per frame than this: not enough detail to calibrate.
@@ -24,9 +24,24 @@ const MOVING_LIMIT: u32 = 2000;
 /// Fraction (in tenths) of changes on one parity that counts as decisive.
 const PARITY_TENTHS: u32 = 9;
 
+/// A sweep position counts as stable if its frame-to-frame difference is
+/// within 1/STABLE_REL_DIV (12.5 %) of the best position, plus a small
+/// absolute allowance so a blinking cursor or a few noisy pixels on an
+/// otherwise clean picture don't break the window.
+const STABLE_REL_DIV: u32 = 8;
+const STABLE_ABS: u32 = 16;
+/// The picture-edge test only decides the direction if one candidate shows
+/// clearly more non-black edge dots than the other; otherwise (usually both
+/// zero, black borders) the profile default breaks the tie.
+const EDGE_MARGIN: u32 = 16;
+
+/// Clocks swept on each side of the current hdelay. 2 x SPREAD + 1 positions
+/// = exactly one dot, which the circular window search relies on.
+const SPREAD: u32 = CLKS_PER_DOT / 2;
+const _: () = assert!(2 * SPREAD + 1 == CLKS_PER_DOT);
+
+
 pub struct Report {
-    #[allow(dead_code)]
-    pub before: u32,
     pub after: u32,
     /// Stable window width in clocks (0 if the sweep didn't run).
     pub window: usize,
@@ -39,7 +54,7 @@ pub struct Report {
 pub async fn wait_frame(after: u32, timeout_ms: u64) -> Option<(&'static Frame, u32)> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
-        if let Some((f, n)) = FRAMES.acquire(CONSUMER_CONSOLE) {
+        if let Some((f, n)) = FRAMES.acquire(CONSUMER_CALIBRATE) {
             if n > after {
                 return Some((f, n));
             }
@@ -125,12 +140,46 @@ async fn stability(p: &Params, snap: &mut Frame) -> Option<u32> {
     Some(total)
 }
 
-/// Calibrate `p.hdelay` from the current picture. On failure the original
-/// value is restored and `result` says why.
-pub async fn calibrate(p: &mut Params, snap: &mut Frame) -> Report {
+/// Longest run of stable positions (diffs <= thr), treating `diffs` as a
+/// circle: the 11 positions span exactly one dot, so the position after the
+/// last one is the same phase as the first. Returns (middle index, run
+/// length), or None if every position is stable (no edge to find it from).
+fn stable_window(diffs: &[u32], thr: u32) -> Option<(usize, usize)> {
+    let n = diffs.len();
+    // Start just after an unstable position, so no run is split by the wrap.
+    let u = diffs.iter().position(|&d| d > thr)?;
+    let (mut best_s, mut best_len) = (0, 0);
+    let (mut run_s, mut run_len) = (0, 0);
+    for k in 1..=n {
+        let i = u + k; // unwrapped index; the array slot is i % n
+        if diffs[i % n] <= thr {
+            if run_len == 0 {
+                run_s = i;
+            }
+            run_len += 1;
+            if run_len > best_len {
+                best_len = run_len;
+                best_s = run_s;
+            }
+        } else {
+            run_len = 0;
+        }
+    }
+    // Middle of the run, wrapped back into 0..n. The in-sweep position is
+    // always the one closest to the current setting, so the picture doesn't
+    // jump by a dot.
+    Some(((best_s + best_len / 2) % n, best_len))
+}
+
+
+
+/// Calibrate `p.hdelay` from the current picture. `default_hdelay` is the
+/// active profile's default, used to choose the direction of a one-dot
+/// correction when the picture can't. On failure the original value is
+/// restored and `result` says why.
+pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Frame) -> Report {
     let before = p.hdelay;
     let mut r = Report {
-        before,
         after: before,
         window: 0,
         transitions: 0,
@@ -154,7 +203,7 @@ pub async fn calibrate(p: &mut Params, snap: &mut Frame) -> Report {
     let centre = p.hdelay;
     let mut diffs = [0u32; CLKS_PER_DOT as usize];
     for (i, d) in diffs.iter_mut().enumerate() {
-        p.hdelay = centre - 5 + i as u32;
+        p.hdelay = centre - SPREAD + i as u32;
         match stability(p, snap).await {
             Some(t) => *d = t,
             None => {
@@ -165,49 +214,55 @@ pub async fn calibrate(p: &mut Params, snap: &mut Frame) -> Report {
             }
         }
     }
+
     let mn = *diffs.iter().min().unwrap();
-    let thr = mn + mn / 8 + 16;
-    let (mut best_s, mut best_len, mut i) = (0usize, 0usize, 0usize);
-    while i < diffs.len() {
-        if diffs[i] > thr {
-            i += 1;
-            continue;
+    let thr = mn + mn / STABLE_REL_DIV + STABLE_ABS;
+    match stable_window(&diffs, thr) {
+        Some((mid, len)) if mn <= MOVING_LIMIT && len >= 4 => {
+            p.hdelay = centre - SPREAD + mid as u32;
+            r.window = len;
         }
-        let s = i;
-        while i < diffs.len() && diffs[i] <= thr {
-            i += 1;
-        }
-        if i - s > best_len {
-            best_len = i - s;
-            best_s = s;
+        _ => {
+            // Changing picture, no clear window, or no edges to find one.
+            p.hdelay = centre;
+            let _ = restart(p).await;
+            r.result = "picture changing or no clear sampling window; kept current settings";
+            return r;
         }
     }
-    if mn > MOVING_LIMIT || best_len < 4 || best_len == diffs.len() {
-        // Changing picture, no clear window, or no edges to find one.
-        p.hdelay = centre;
-        let _ = restart(p).await;
-        r.result = "picture changing or no clear sampling window; kept current settings";
-        return r;
-    }
-    p.hdelay = centre - 5 + (best_s + best_len / 2) as u32;
-    r.window = best_len;
 
     // 3. Whole-dot alignment from 2-dot pixel pairing.
     if let Some(f) = frame_with(p).await {
         let (e, o) = transitions(f);
         let total = e + o;
         if total >= MIN_TRANSITIONS && o * 10 >= total * PARITY_TENTHS {
-            // Pairs straddle odd dots: one dot off. Try both directions and
-            // keep the one showing more content at the picture edges.
+            // Pairs straddle odd dots: one dot off, direction unknown. Both
+            // directions fix the pairing; only one centres the picture.
             let chosen = p.hdelay;
             let mut early = *p;
             early.hdelay = chosen - CLKS_PER_DOT;
             let mut late = *p;
             late.hdelay = chosen + CLKS_PER_DOT;
-            let ce = frame_with(&early).await.map(edge_content).unwrap_or(0);
-            let cl = frame_with(&late).await.map(edge_content).unwrap_or(0);
-            p.hdelay = if cl > ce { late.hdelay } else { early.hdelay };
-            r.parity = "was one dot off; corrected";
+            let ce = frame_with(&early).await.map(edge_content);
+            let cl = frame_with(&late).await.map(edge_content);
+            match (ce, cl) {
+                // The picture reaches the edges: keep the one showing more.
+                (Some(ce), Some(cl)) if ce.abs_diff(cl) > EDGE_MARGIN => {
+                    p.hdelay = if cl > ce { late.hdelay } else { early.hdelay };
+                    r.parity = "was one dot off; corrected (picture edges)";
+                }
+                // Edges don't decide it: take the one nearer the profile default.
+                (Some(_), Some(_)) => {
+                    let d_early = early.hdelay.abs_diff(default_hdelay);
+                    let d_late = late.hdelay.abs_diff(default_hdelay);
+                    p.hdelay = if d_late < d_early { late.hdelay } else { early.hdelay };
+                    r.parity = "was one dot off; corrected (profile default)";
+                }
+                // A test frame didn't arrive: keep the phase result, no dot change.
+                _ => {
+                    r.parity = "dot check failed; dot alignment not corrected";
+                }
+            }
         } else if total >= MIN_TRANSITIONS && e * 10 >= total * PARITY_TENTHS {
             r.parity = "aligned (2-dot pixels pair correctly)";
         } else {

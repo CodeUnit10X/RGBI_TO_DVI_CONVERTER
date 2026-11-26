@@ -52,7 +52,7 @@ pub static LATE: AtomicU32 = AtomicU32::new(0);
 /// Times the output pipeline was rebuilt after it ran out of step (frames far
 /// shorter than 16.7 ms). Should stay at 0.
 pub static RECOVERIES: AtomicU32 = AtomicU32::new(0);
-/// First late reload since the console last read it: bit 31 set, then
+/// First late reload since the last read it: bit 31 set, then
 /// source (bits 28-29: 0 black, 1 frame, 2 live), phase (bits 24-25: 0 front
 /// porch, 1 sync, 2 back porch, 3 active) and line index (bits 0-15).
 pub static FIRST_LATE: AtomicU32 = AtomicU32::new(0);

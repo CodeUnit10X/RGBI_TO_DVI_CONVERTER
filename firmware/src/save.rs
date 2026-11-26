@@ -1,21 +1,20 @@
 use core::sync::atomic::Ordering;
-use embassy_rp::{i2c, Peri};
-use embassy_rp::interrupt::typelevel::Binding;
-use embassy_rp::i2c::{I2c, SclPin, SdaPin, Instance};
-use embassy_time::{Duration, Instant, Timer};
 use crate::capture::Params;
 use crate::{hdmi, profile};
-use crate::board::storage::{EEPROM_BYTES, PAGE_SIZE};
 
 // save.rs
+
+#[cfg(feature = "rev2")]
+pub use eeprom::EepromStore;
 #[cfg(feature = "rev2")]
 pub type Store = EepromStore<crate::board::EepromI2c>;
 
 #[cfg(not(feature = "rev2"))]
+pub use flash::FlashStore;
+#[cfg(not(feature = "rev2"))]
 pub type Store = FlashStore;
 
 const MAGIC: u8 = 0xA5;
-const MAX_COUNT: usize = 5;
 
 pub async fn boot_choice<S: RecordStore>(
     store: &mut S,
@@ -44,18 +43,6 @@ pub async fn boot_choice<S: RecordStore>(
     }
 }
 
-///The control record handles bookkeeping
-/// currently only the last page used to
-/// persist across reboots and power
-/// on/offs.  If it expands we'll
-/// grow from the end of storage down reducing
-/// the max number of save records
-#[derive(Default)]
-#[allow(dead_code)]
-pub struct ControlRecord {
-    pub last_rec: u16,
-    pad: [u8; 14],
-}
 
 #[derive(Default, Clone, Copy)]
 pub struct Record {
@@ -125,111 +112,116 @@ pub trait RecordStore {
     async fn store_last(&mut self, record_id: u16) -> Result<(), Self::Error>;
 }
 
-pub struct EepromStore<T: Instance + 'static> {
-    dev_address: u8,
-    bus: I2c<'static, T, i2c::Async>,
-}
+#[cfg(feature = "rev2")]
+mod eeprom {
+    use embassy_rp::{i2c, Peri};
+    use embassy_rp::i2c::{I2c, SclPin, SdaPin, Instance};
+    use embassy_rp::interrupt::typelevel::Binding;
+    use embassy_time::{Duration, Instant, Timer};
 
-impl<T: Instance + 'static> EepromStore<T> {
-    #[allow(dead_code)]
-    const PAGE_SIZE: u32 = 16;
+    use super::{Record, RecordStore};
+    use crate::board::RECORD_COUNT;
+    use crate::board::storage::{EEPROM_BYTES, PAGE_SIZE, WRITE_MS};
 
-    pub fn new(
-        i2c: Peri<'static, T>,
+    const _: () = assert!(RECORD_COUNT * PAGE_SIZE as usize <= (EEPROM_BYTES - PAGE_SIZE) as usize);
+
+    pub struct EepromStore<T: Instance + 'static> {
         dev_address: u8,
-        (scl, sda): (Peri<'static, impl SclPin<T>>, Peri<'static, impl SdaPin<T>>),
-        irq:  impl Binding<T::Interrupt, i2c::InterruptHandler<T>>,
-    ) -> Self {
-        let mut cfg = i2c::Config::default();
-        cfg.frequency = 400_000;
-        Self {
-            // I2C0: SCL = GPIO5, SDA = GPIO4 (change to suit your wiring)
-            bus: I2c::new_async(i2c, scl, sda, irq, cfg),
-            dev_address,
+        bus: I2c<'static, T, i2c::Async>,
+    }
+
+    impl<T: Instance + 'static> EepromStore<T> {
+        pub fn new(
+            i2c: Peri<'static, T>,
+            dev_address: u8,
+            (scl, sda): (Peri<'static, impl SclPin<T>>, Peri<'static, impl SdaPin<T>>),
+            irq: impl Binding<T::Interrupt, i2c::InterruptHandler<T>>,
+        ) -> Self {
+            let mut cfg = i2c::Config::default();
+            cfg.frequency = 400_000;
+            Self {
+                bus: I2c::new_async(i2c, scl, sda, irq, cfg),
+                dev_address,
+            }
+        }
+
+        async fn wait_ready(&mut self, dev: u8, word: u8) -> Result<(), ()> {
+            let start = Instant::now();
+            loop {
+                if self.bus.write_async(dev as u16, [word]).await.is_ok() {
+                    return Ok(());
+                }
+                if start.elapsed() > Duration::from_millis(2 * WRITE_MS) {
+                    return Err(());
+                }
+                Timer::after_micros(200).await;
+            }
         }
     }
 
-    async fn wait_ready(&mut self, dev: u8, word: u8) -> Result<(), ()> {
-        let start = Instant::now();
-        loop {
-            if self.bus.write_async(dev as u16, [word]).await.is_ok() {
-                return Ok(());
+    impl<T: Instance + 'static> RecordStore for EepromStore<T> {
+        type Error = ();
+        async fn store_last(&mut self, record_id: u16) -> Result<(), ()> {
+            let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; //last page
+            let dev = self.dev_address | (byte_addr >> 8) as u8;
+            let word = byte_addr as u8;
+            //write the latest/last page to our control record
+            let mut out: [u8; 3] = [0; 3];
+            out[0] = word;
+            out[1..].copy_from_slice(&record_id.to_le_bytes());
+            self.bus.write_async(dev as u16, out).await.map_err(|_| ())?;
+            self.wait_ready(dev, word).await
+        }
+
+        ///read the control page and fetch the last save record.  Right now
+        /// we only use the last record saved, but the control block may
+        /// expand in the future
+        async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), ()> {
+            let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE;
+            let dev = self.dev_address | (byte_addr >> 8) as u8;
+            let mut payload = [0u8; PAGE_SIZE as usize];
+            self.bus
+                .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
+                .await
+                .map_err(|_| ())?;
+
+            let idx = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+            if idx >= RECORD_COUNT {
+                return Ok((None, None))
             }
-            if start.elapsed() > Duration::from_millis(10) {
-                return Err(());
-            }
-            Timer::after_micros(200).await;
+            let rec = self.load(idx).await.unwrap_or(None);
+            let slot = rec.as_ref().map(|_| idx);
+            Ok((slot, rec))
+        }
+
+        async fn load(&mut self, slot: usize) -> Result<Option<Record>, ()> {
+            if slot >= RECORD_COUNT { return Err(()); }
+            let byte_addr = (slot * PAGE_SIZE as usize) as u16;
+            let dev = self.dev_address | (byte_addr >> 8) as u8;
+
+            let mut payload = [0u8; PAGE_SIZE as usize];
+            self.bus
+                .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
+                .await
+                .map_err(|_| ())?;
+            Ok(Record::from_bytes(payload))
+        }
+
+        async fn store(&mut self, slot: usize, profile: &Record) -> Result<(), ()> {
+            if slot >= RECORD_COUNT { return Err(()); }
+            let byte_addr = (slot * PAGE_SIZE as usize) as u16;
+            let dev = self.dev_address | (byte_addr >> 8) as u8;
+            let word = byte_addr as u8;
+
+            let mut frame = [0u8; PAGE_SIZE as usize + 1];
+            frame[0] = word;
+            profile.write_to((&mut frame[1..]).try_into().unwrap());
+
+            self.bus.write_async(dev as u16, frame).await.map_err(|_| ())?;
+            self.wait_ready(dev, word).await
         }
     }
 }
-
-impl<T: Instance + 'static>  RecordStore for EepromStore<T> {
-    type Error = ();
-    async fn store_last(&mut self, record_id: u16) -> Result<(), ()> {
-        //this needs to be calculated at start up from board specific
-        //paramters, hard code for now todo
-        let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; //last page
-        let dev = self.dev_address | (byte_addr >> 8) as u8;
-        let word = byte_addr as u8;
-        //write the latest/last page to our control record
-        let mut out: [u8; 3] = [0; 3];
-        out[0] = word;
-        out[1..].copy_from_slice(&record_id.to_le_bytes());
-        self.bus.write_async(dev as u16, out).await.map_err(|_| ())?;
-        self.wait_ready(dev, word).await
-    }
-
-    ///read the control page and fetch the last save record.  Right now
-    /// we only use the last record saved, but the control block may
-    /// expand in the future
-    async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), ()> {
-        let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE;
-        let dev = self.dev_address | (byte_addr >> 8) as u8;
-        let mut payload = [0u8; PAGE_SIZE as usize];
-        self.bus
-            .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
-            .await
-            .map_err(|_| ())?;
-
-        let idx = u16::from_le_bytes([payload[0], payload[1]]) as usize;
-        if idx >= MAX_COUNT {
-            return Ok((None, None))
-        }
-        let rec = self.load(idx).await.unwrap_or(None);
-        let slot =  rec.as_ref().map(|_| idx);
-        Ok((slot, rec))
-    }
-
-    async fn load(&mut self, slot: usize) -> Result<Option<Record>, ()> {
-        if slot >= 64 { return Err(()); }
-        let byte_addr = (slot * PAGE_SIZE as usize) as u16;
-        let dev = self.dev_address | (byte_addr >> 8) as u8;
-
-        let mut payload = [0u8; PAGE_SIZE as usize];
-        self.bus
-            .write_read_async(dev as u16, [byte_addr as u8], &mut payload)
-            .await
-            .map_err(|_| ())?;
-        Ok(Record::from_bytes(payload))
-    }
-
-    async fn store(&mut self, slot: usize, profile: &Record) -> Result<(), ()> {
-        if slot >= 64 { return Err(()); }
-        let byte_addr = (slot * PAGE_SIZE as usize) as u16;
-        let dev = self.dev_address | (byte_addr >> 8) as u8;
-        let word = byte_addr as u8;
-
-        let mut frame = [0u8; PAGE_SIZE as usize + 1];
-        frame[0] = word;
-        profile.write_to((&mut frame[1..]).try_into().unwrap());
-
-        self.bus.write_async(dev as u16, frame).await.map_err(|_| ())?;
-        self.wait_ready(dev, word).await
-    }
-}
-
-#[cfg(not(feature = "rev2"))]
-pub use flash::FlashStore;
 
 #[cfg(not(feature = "rev2"))]
 mod flash {

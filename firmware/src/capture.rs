@@ -1,6 +1,6 @@
-//! This is the front end capture of TTL output from 80's era computers,
-//! it supports TGA I and II, CGA modes, PCjr., and C128 80-column.  Future
-//! may include EGA support but this tasks the limits of the RP2350.
+//! This is the front end capture of RGBI TTL output common  to vintage computers.
+//! It currently supports Tandy graphics I and II, CGA modes, PCjr., and C128 80-column.
+//! Future may include EGA support but this tasks the limits of the RP2350.
 //!
 //! Everything is based off timing of the somewhat ubiquitous 6845 CRT
 //! controller.
@@ -10,7 +10,7 @@
 //! Source key:
 //!   [D] derived from the 14.31818 MHz master clock (standard)
 //!   [P] programmed into the 6845 CRTC (BIOS defaults; software may change)
-//!   [M] must be measured on real hardware (Saleae captures)
+//!   [M] must be measured on actual hardware (scope captures)
 //!
 //! ## Clocks
 //!
@@ -118,6 +118,7 @@ pub struct Params {
 
 pub enum Command {
     Start(Params),
+    Redetect(Params),
     #[allow(dead_code)]
     Stop,
 }
@@ -146,7 +147,7 @@ pub fn to_cga(n: u8) -> u8 {
 
 /// Consumer slots for `FrameStore::acquire`.
 pub const CONSUMER_HDMI: usize = 0;
-pub const CONSUMER_CONSOLE: usize = 1;
+pub const CONSUMER_CALIBRATE: usize = 1;
 const CONSUMERS: usize = 2;
 
 /// 1 capturing + 1 newest-ready + 1 per consumer = 4 buffers (300 KB).
@@ -303,10 +304,14 @@ impl<const N: usize> Capture<N> {
             configure_pad(n);
         }
 
-        // Timing: waits for VSYNC, skips lines, then per captured line waits
-        // for the HSYNC leading edge, delays hdelay clocks and fires IRQ 4.
-        // Startup (runs once): hdelay is pulled and parked in the ISR.
-        // Per frame, TX word: [15:0] = skip - 1, [31:16] = lines - 1.
+        // Startup: hdelay is pulled once and parked in ISR (used only as storage).
+        // Each frame: pull a config word ([15:0] = skip - 1, [31:16] = lines - 1),
+        // wait for a VSYNC rising edge, skip `vskip` HSYNC edges, then for each of
+        // the 240 lines: wait for an HSYNC rising edge, delay hdelay clocks, and
+        // raise IRQ 4 to start the sampler. There is no handshake with the sampler:
+        // it finishes a line (640 x 11 clocks) well before the next HSYNC, so the
+        // HSYNC wait alone paces it. After the last line, wrap and pull the next
+        // frame's config (the capture task keeps one spare word queued).
         let timing_prg = pio_asm!(
             "    pull block",           // one-time: OSR = hdelay
             "    mov isr, osr",         // park it in ISR (never shifted)
@@ -436,10 +441,12 @@ impl<const N: usize> Capture<N> {
 
 #[embassy_executor::task]
 pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> ! {
+    //initial sync polarity check
+    detect_sync_polarity();
     let mut running: Option<Params> = None;
     loop {
         let Some(params) = running else {
-            if let Command::Start(p) = CMD.wait().await {
+            if let Command::Start(p) | Command::Redetect(p) = CMD.wait().await {
                 cap.start(&p);
                 running = Some(p);
             }
@@ -465,6 +472,12 @@ pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> !
                 }
             }
             Either3::Second(Command::Start(p)) => {
+                cap.start(&p);
+                running = Some(p);
+            }
+            Either3::Second(Command::Redetect(p)) => {
+                cap.stop();
+                detect_sync_polarity();
                 cap.start(&p);
                 running = Some(p);
             }

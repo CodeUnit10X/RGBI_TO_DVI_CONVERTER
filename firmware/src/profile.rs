@@ -278,7 +278,11 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // 4-bit/240-line capture (step 2), H +45 from the 156-dot guess landed
     // on 111 and V +0 meant the 15-line vskip guess was already right. On
     // the full EGA6 capture/display (640x350, genlocked), H needed one more
-    // dot, so 112; vskip 15 still right.
+    // dot, so 112; vskip 15 still right. The Info Edges check against a
+    // screen with a 1-dot border then settled it at 110: L350 R350 there,
+    // L2 R0 one dot later (left border line lost), L0 R2 one dot earlier.
+    // (An earlier colour-bar check gave 111, misled by the menu's H readout,
+    // which truncated the calibrated phase offset instead of rounding.)
     //
     // Genlock is required (hdmi.rs forces it on for this layout whatever
     // the Low latency setting says): EGA6 has only 2 buffers, and the
@@ -316,7 +320,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         lines: 366,
         active_lines: 350,
         border: 0,
-        hdelay_dots: 112,
+        hdelay_dots: 110,
         vskip: 15,
         palette: Palette::Cga,
         genlock: true,
@@ -329,7 +333,11 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // under the card's own name. Its own entry also gives it its own slot
     // offsets (an EGA card's picture need not start where a CGA's does) and
     // keeps auto-detect on EGA profiles when the card changes mode. Timing
-    // nominal, copied from IBM CGA; not yet checked on a real EGA card.
+    // copied from IBM CGA except hdelay_dots: on a real EGA card in mode 0Dh
+    // (320x200, 1-dot border screen) the Info Edges check read L200 R200
+    // only at H +9 from CGA's 191, so 182 - the card starts its picture 9
+    // dots sooner after HSYNC than a CGA card. vskip 17 holds: L200 means
+    // the left border line fills every counted row.
     // Last, after EGA 350, so adding it moved no saved profile index.
     Profile {
         name: "EGA 200",
@@ -349,7 +357,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         lines: 262,
         active_lines: 200,
         border: 20,
-        hdelay_dots: 191,
+        hdelay_dots: 182,
         vskip: 17,
         palette: Palette::Cga,
         genlock: true,

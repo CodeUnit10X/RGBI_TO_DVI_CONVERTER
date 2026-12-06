@@ -186,9 +186,12 @@ impl Menu {
     }
 
     /// Picture offsets from the defaults, in the direction the picture moves:
-    /// + is right / down.
+    /// + is right / down. H rounds to the nearest dot: calibration leaves
+    /// hdelay up to half a dot off the default's phase, and truncating
+    /// toward zero made one step either side of 0 still read 0.
     fn offsets(&self, p: &Params) -> (i32, i32) {
-        let h = (self.defaults.hdelay as i32 - p.hdelay as i32) / CLKS_PER_DOT as i32;
+        let c = CLKS_PER_DOT as i32;
+        let h = (self.defaults.hdelay as i32 - p.hdelay as i32 + c / 2).div_euclid(c);
         let v = self.defaults.vskip as i32 - p.vskip as i32;
         (h, v)
     }

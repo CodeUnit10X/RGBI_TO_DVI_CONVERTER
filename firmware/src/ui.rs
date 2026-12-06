@@ -48,6 +48,11 @@ async fn run_calibration(a: &mut Actions, menu: &mut Menu) {
     menu.calibrated(&r);
 }
 
+async fn run_detect(a: &mut Actions, menu: &mut Menu) {
+    let p = a.detect().await;
+    menu.set_detect(p);
+}
+
 #[embassy_executor::task]
 pub async fn ui_task(mut a: Actions) -> ! {
     a.restart().await;
@@ -70,6 +75,10 @@ pub async fn ui_task(mut a: Actions) -> ! {
                 menu::Action::Calibrate => {
                     menu.render(&a.params); // show "Calibrating..."
                     run_calibration(&mut a, &mut menu).await;
+                }
+                menu::Action::Detect => {
+                    menu.render(&a.params); // show "Detecting..."
+                    run_detect(&mut a, &mut menu).await;
                 }
                 menu::Action::SetSystem(i) => {
                     switch_system(&mut a, &mut menu, i).await;

@@ -13,14 +13,31 @@
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::capture::{
-    pixel, Command, Frame, Params, CLKS_PER_DOT, CMD, CONSUMER_CALIBRATE, FRAMES, LINES, WIDTH,
+    pixel, Command, Params, CLKS_PER_DOT, CMD, CONSUMER_CALIBRATE, FRAMES, LINES, WIDTH,
+    WORDS_PER_LINE,
 };
+
+/// `stability`'s frame-to-frame diff is taken over a snapshot of every
+/// `SNAP_STRIDE`-th word of every line, not a full frame copy: a complete
+/// frame already doesn't fit twice for EGA-350's planned 6-bit, 350-line
+/// layout, and this stays small (19.2 KB here) regardless of how big a
+/// future profile's own capture buffer grows, so it never needs revisiting
+/// when one does. Whole words are kept (never split), so the diff is still
+/// an exact nibble count, just over 1/SNAP_STRIDE of the picture's words.
+pub const SNAP_STRIDE: usize = 4;
+pub const SNAP_WORDS_PER_LINE: usize = WORDS_PER_LINE / SNAP_STRIDE;
+pub const SNAP_WORDS: usize = SNAP_WORDS_PER_LINE * LINES;
+pub type Snapshot = [u32; SNAP_WORDS];
 
 /// Fewer color changes per frame than this: not enough detail to calibrate.
 const MIN_TRANSITIONS: u32 = 400;
 /// Smallest frame-to-frame difference (3 frame pairs) still counted as a
-/// static picture; a blinking cursor stays well below this.
-const MOVING_LIMIT: u32 = 2000;
+/// static picture; a blinking cursor stays well below this. Scaled down by
+/// SNAP_STRIDE from the original full-frame value (2000): the diff is now
+/// over 1/SNAP_STRIDE as many words, so the same real-world change should
+/// score about 1/SNAP_STRIDE as high. NOT yet retested against real
+/// hardware at this new scale - the first thing to check once we test.
+const MOVING_LIMIT: u32 = 2000 / SNAP_STRIDE as u32;
 /// Fraction (in tenths) of changes on one parity that counts as decisive.
 const PARITY_TENTHS: u32 = 9;
 
@@ -29,7 +46,9 @@ const PARITY_TENTHS: u32 = 9;
 /// absolute allowance so a blinking cursor or a few noisy pixels on an
 /// otherwise clean picture don't break the window.
 const STABLE_REL_DIV: u32 = 8;
-const STABLE_ABS: u32 = 16;
+/// Scaled down by SNAP_STRIDE from the original full-frame value (16); see
+/// MOVING_LIMIT.
+const STABLE_ABS: u32 = 16 / SNAP_STRIDE as u32;
 /// The picture-edge test only decides the direction if one candidate shows
 /// clearly more non-black edge dots than the other; otherwise (usually both
 /// zero, black borders) the profile default breaks the tie.
@@ -51,7 +70,7 @@ pub struct Report {
     pub result: &'static str,
 }
 
-pub async fn wait_frame(after: u32, timeout_ms: u64) -> Option<(&'static Frame, u32)> {
+pub async fn wait_frame(after: u32, timeout_ms: u64) -> Option<(&'static [u32], u32)> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     loop {
         if let Some((f, n)) = FRAMES.acquire(CONSUMER_CALIBRATE) {
@@ -76,18 +95,31 @@ async fn restart(p: &Params) -> Option<u32> {
 }
 
 /// Next complete frame captured with `p`.
-async fn frame_with(p: &Params) -> Option<&'static Frame> {
+async fn frame_with(p: &Params) -> Option<&'static [u32]> {
     let n = restart(p).await?;
     wait_frame(n, 500).await.map(|(f, _)| f)
 }
 
-pub fn nibble_diffs(a: &Frame, b: &Frame) -> u32 {
+/// Copy every `SNAP_STRIDE`-th word of every line of `f` into `dst`.
+fn snapshot_into(dst: &mut Snapshot, f: &[u32]) {
+    for y in 0..LINES {
+        for i in 0..SNAP_WORDS_PER_LINE {
+            dst[y * SNAP_WORDS_PER_LINE + i] = f[y * WORDS_PER_LINE + i * SNAP_STRIDE];
+        }
+    }
+}
+
+/// Exact nibble diff between a previous snapshot and a live frame, read
+/// from the live frame at the same word stride the snapshot was taken at.
+fn diffs_sampled(snap: &Snapshot, f: &[u32]) -> u32 {
     let mut d = 0;
-    for (x, y) in a.iter().zip(b.iter()) {
-        let mut v = x ^ y;
-        while v != 0 {
-            d += (v & 0xF != 0) as u32;
-            v >>= 4;
+    for y in 0..LINES {
+        for i in 0..SNAP_WORDS_PER_LINE {
+            let mut v = snap[y * SNAP_WORDS_PER_LINE + i] ^ f[y * WORDS_PER_LINE + i * SNAP_STRIDE];
+            while v != 0 {
+                d += (v & 0xF != 0) as u32;
+                v >>= 4;
+            }
         }
     }
     d
@@ -95,7 +127,7 @@ pub fn nibble_diffs(a: &Frame, b: &Frame) -> u32 {
 
 /// Colour changes between horizontally adjacent dots: (at even x, at odd x),
 /// where a change "at x" is between dots x-1 and x.
-fn transitions(f: &Frame) -> (u32, u32) {
+fn transitions(f: &[u32]) -> (u32, u32) {
     let (mut even, mut odd) = (0, 0);
     for y in 0..LINES {
         let mut prev = pixel(f, 0, y);
@@ -115,7 +147,7 @@ fn transitions(f: &Frame) -> (u32, u32) {
 }
 
 /// Non-black dots in the two outermost columns on each side.
-fn edge_content(f: &Frame) -> u32 {
+fn edge_content(f: &[u32]) -> u32 {
     let mut n = 0;
     for y in 0..LINES {
         for x in [0, 1, WIDTH - 2, WIDTH - 1] {
@@ -126,15 +158,15 @@ fn edge_content(f: &Frame) -> u32 {
 }
 
 /// Frame-to-frame differences over 3 frame pairs at the current settings.
-async fn stability(p: &Params, snap: &mut Frame) -> Option<u32> {
+async fn stability(p: &Params, snap: &mut Snapshot) -> Option<u32> {
     let n0 = restart(p).await?;
     let (f, mut n) = wait_frame(n0, 500).await?;
-    snap.copy_from_slice(&f[..]);
+    snapshot_into(snap, f);
     let mut total = 0;
     for _ in 0..3 {
         let (f, m) = wait_frame(n, 500).await?;
-        total += nibble_diffs(snap, f);
-        snap.copy_from_slice(&f[..]);
+        total += diffs_sampled(snap, f);
+        snapshot_into(snap, f);
         n = m;
     }
     Some(total)
@@ -177,7 +209,7 @@ fn stable_window(diffs: &[u32], thr: u32) -> Option<(usize, usize)> {
 /// active profile's default, used to choose the direction of a one-dot
 /// correction when the picture can't. On failure the original value is
 /// restored and `result` says why.
-pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Frame) -> Report {
+pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Snapshot) -> Report {
     let before = p.hdelay;
     let mut r = Report {
         after: before,

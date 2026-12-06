@@ -13,13 +13,15 @@ use core::sync::atomic::{AtomicBool, Ordering};
 pub const OV_X_WORD: usize = 16;
 /// Box width in words: 384 dots.
 pub const OV_WORDS: usize = 48;
-/// First captured line of the box (centred in 240).
-pub const OV_Y: usize = 72;
-/// Box height in captured lines (160 output lines).
-pub const OV_LINES: usize = 108;
-/// Text grid: 24 columns x 13 rows.
+/// Text grid: 24 columns x 14 rows (title, status, note, 10 menu items,
+/// help line).
 pub const COLS: usize = 24;
-pub const ROWS: usize = 13;
+pub const ROWS: usize = 14;
+/// Box height in captured lines: the text rows plus a 4-line bottom margin
+/// (232 output lines).
+pub const OV_LINES: usize = ROWS * 8 + 4;
+/// First captured line of the box (centred in 240).
+pub const OV_Y: usize = (240 - OV_LINES) / 2;
 
 static ON: AtomicBool = AtomicBool::new(false);
 

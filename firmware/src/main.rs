@@ -48,19 +48,25 @@ bind_interrupts!(struct Irqs {
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
 
 /// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
-/// 157.5 MHz (TGA1,2/CGA/PCjr) or 176 MHz (C128). The profile is chosen
-/// before this runs, from the value the last reboot left in watchdog scratch.
+/// 157.5 MHz (TGA1,2/CGA/PCjr), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
+/// which needs refdiv 2; see profile.rs). The profile is chosen before this
+/// runs, from the value the last reboot left in watchdog scratch.
 fn clock_config() -> ClockConfig {
     let pr = profile::active();
     let mut c = ClockConfig::crystal(12_000_000);
     if let Some(xosc) = c.xosc.as_mut() {
         xosc.sys_pll = Some(PllConfig {
-            refdiv: 1,
+            refdiv: pr.refdiv as _,
             fbdiv: pr.fbdiv as _,
             post_div1: pr.post_div1 as _,
             post_div2: pr.post_div2 as _,
         });
-        xosc.usb_pll = Some(PllConfig { refdiv: 1, fbdiv: 126, post_div1: 6, post_div2: 2 }); // 126 MHz for HSTX
+        xosc.usb_pll = Some(PllConfig {
+            refdiv: pr.usb_refdiv as _,
+            fbdiv: pr.usb_fbdiv as _,
+            post_div1: pr.usb_post_div1 as _,
+            post_div2: pr.usb_post_div2 as _,
+        }); // drives clk_hstx (pixel clock = clk_hstx / 5); see profile.rs
     }
     c.usb_clk = None; // USB and ADC are unused; PLL_USB now drives HSTX
     c.adc_clk = None;

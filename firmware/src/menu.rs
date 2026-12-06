@@ -15,7 +15,7 @@ use embassy_time::Timer;
 use heapless::String;
 
 use crate::calibrate::Report;
-use crate::capture::{Params, CLKS_PER_DOT};
+use crate::capture::{Params, Probe, CLKS_PER_DOT};
 use crate::profile::{self, PROFILES};
 use crate::{hdmi, overlay};
 use crate::board::RECORD_COUNT;
@@ -85,6 +85,8 @@ pub enum Action {
     Restart,
     /// Run automatic calibration.
     Calibrate,
+    /// Measure sync polarity and frequencies.
+    Detect,
     /// Switch to this profile (live, or by rebooting when the clock differs).
     SetSystem(usize),
     /// Apply save slot `n`.
@@ -98,14 +100,15 @@ pub enum Action {
 // Selectable items.
 const SYSTEM: usize = 0;
 const CALIBRATE: usize = 1;
-const H_POS: usize = 2;
-const V_POS: usize = 3;
-const LOWLAT: usize = 4;
-const LOAD: usize = 5;
-const SAVE: usize = 6;
-const UPDATE: usize = 7;
-const EXIT: usize = 8;
-const ITEMS: usize = 9;
+const DETECT: usize = 2;
+const H_POS: usize = 3;
+const V_POS: usize = 4;
+const LOWLAT: usize = 5;
+const LOAD: usize = 6;
+const SAVE: usize = 7;
+const UPDATE: usize = 8;
+const EXIT: usize = 9;
+const ITEMS: usize = 10;
 
 // Colors (CGA indices).
 const BG: u8 = 1; // blue
@@ -130,6 +133,8 @@ pub struct Menu {
     load_sel: usize,
     save_sel: usize,
     records: [Option<Record>; RECORD_COUNT],
+    /// Last "Detect" result, shown in its row; None before it's run once.
+    detect: Option<Probe>,
 }
 
 impl Menu {
@@ -141,7 +146,7 @@ impl Menu {
     ) -> Self {
         Self {
             open: false, cursor: CALIBRATE, msg: "", defaults, active, sel: active,
-            load_sel: last, save_sel: last, records,
+            load_sel: last, save_sel: last, records, detect: None,
         }
     }
 
@@ -228,6 +233,10 @@ impl Menu {
                     self.msg = "Calibrating...";
                     return Action::Calibrate;
                 }
+                DETECT => {
+                    self.msg = "Detecting...";
+                    return Action::Detect;
+                }
                 LOWLAT => Self::toggle_lowlat(),
                 LOAD => {
                     if self.records[self.load_sel].is_none() {
@@ -271,6 +280,12 @@ impl Menu {
         };
     }
 
+    /// Record a "Detect" result, shown in its row (see `render`).
+    pub fn set_detect(&mut self, p: Probe) {
+        self.detect = Some(p);
+        self.msg = "";
+    }
+
     /// Redraw the overlay (or hide it when closed).
     pub fn render(&self, p: &Params) {
         if !self.open {
@@ -312,6 +327,18 @@ impl Menu {
                     write!(s, "System  {}{}", PROFILES[self.sel].name, mark)
                 }
                 CALIBRATE => write!(s, "Calibrate now"),
+                DETECT => match &self.detect {
+                    None => write!(s, "Detect  press to run"),
+                    Some(p) if p.hsync_hz == 0.0 => write!(s, "Detect  no sync seen"),
+                    Some(p) => {
+                        // Fixed-point: tenths of a kHz (H) and of a Hz (V),
+                        // so this never pulls in float formatting.
+                        let hk = (p.hsync_hz / 100.0 + 0.5) as u32;
+                        let vh = (p.vsync_hz * 10.0 + 0.5) as u32;
+                        let vsign = if p.vsync_inverted { "-V" } else { "+V" };
+                        write!(s, "Detect {}.{}k {}.{} {}", hk / 10, hk % 10, vh / 10, vh % 10, vsign)
+                    }
+                },
                 H_POS => write!(s, "H position   {:+3}", h),
                 V_POS => write!(s, "V position   {:+3}", v),
                 LOWLAT => write!(s, "Low latency  {}", if genlock { "ON" } else { "OFF" }),
@@ -327,7 +354,10 @@ impl Menu {
             overlay::text(0, row, &s, fg, bg);
         }
 
-        overlay::clear_row(ITEMS+3, BG);
+        // Help line: the row after the last item (title, status, note, items).
+        const HELP_ROW: usize = ITEMS + 3;
+        const _: () = assert!(HELP_ROW < overlay::ROWS);
+        overlay::clear_row(HELP_ROW, BG);
         let help = if self.cursor == SYSTEM && self.sel != self.active {
             "PRESS=switch system"
         } else if self.msg.is_empty() {
@@ -335,7 +365,7 @@ impl Menu {
         } else {
             self.msg
         };
-        overlay::text(0, 12, help, INFO, BG);
+        overlay::text(0, HELP_ROW, help, INFO, BG);
 
         overlay::show(true);
     }

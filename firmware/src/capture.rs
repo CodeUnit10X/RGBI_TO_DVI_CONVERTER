@@ -102,11 +102,72 @@ pub const CLKS_PER_DOT: u32 = 11;
 pub const WIDTH: usize = 640;
 pub const LINES: usize = 240;
 pub const WORDS_PER_LINE: usize = WIDTH / 8;
-pub const WORDS_PER_FRAME: usize = WORDS_PER_LINE * LINES;
 
 const TIMING_IRQ: usize = 4; // must match the PIO programs
 
-pub type Frame = [u32; WORDS_PER_FRAME];
+/// Which PIO sampler program a layout's buffers were filled by (selects a
+/// `Capture::start` config/origin, not anything FrameStore cares about).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SampleFormat {
+    /// 4 bits/pixel (RGBI), 8 pixels packed per 32-bit word.
+    Rgbi4,
+    /// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (2 bits
+    /// of each word unused; see the sampler program in `Capture::new`).
+    Ega6,
+}
+
+/// A profile family's capture frame shape: how a captured frame packs into
+/// words, how many words make up a line, and how many buffers `FrameStore`
+/// keeps for it. Every `Layout` shares one physical arena (sized to the
+/// largest), sliced differently depending on the active profile, so adding
+/// a bigger/differently-packed layout (EGA 350-line's 6-bit, 5-pixels-per-
+/// word format) only grows the arena, not a second one alongside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Layout {
+    pub words_per_line: usize,
+    pub lines: usize,
+    /// 1 capturing + 1 newest-ready + 1 per consumer: safe as long as every
+    /// consumer may hold a complete frame for a whole output period at
+    /// once (`hold_ok`). EGA 350-line's buffers are too big to afford that
+    /// many (see docs/ega350-plan.md "Memory"), so it uses 2 and `hold_ok:
+    /// false`: no consumer may freeze-and-hold one of these 2. The HDMI side
+    /// instead genlocks its output frame to the capture and reads the newest
+    /// complete buffer (`FrameStore::newest`) while the capture fills the
+    /// other - see hdmi.rs's EGA_TUNING.
+    pub bufs: usize,
+    pub hold_ok: bool,
+    pub format: SampleFormat,
+}
+
+impl Layout {
+    pub const fn buf_words(&self) -> usize {
+        self.words_per_line * self.lines
+    }
+    const fn total_words(&self) -> usize {
+        self.buf_words() * self.bufs
+    }
+}
+
+/// Today's default capture shape: 640-wide, 4-bit RGBI, the fixed 240-line
+/// capture window (200 active + 20 border lines each side). 4 buffers
+/// comfortably covers 1 capturing + 1 ready + both consumers holding one
+/// each.
+pub const RGBI4: Layout =
+    Layout { words_per_line: WORDS_PER_LINE, lines: LINES, bufs: 4, hold_ok: true, format: SampleFormat::Rgbi4 };
+
+/// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (640 / 5 =
+/// 128 words/line), the real 350-line window. Only 2 buffers fit (a 3rd
+/// would be 537,600 bytes on its own, more than the RP2350's whole 512 KB
+/// RAM), so `hold_ok` is false - see `Layout::hold_ok` and hdmi.rs.
+pub const EGA6: Layout =
+    Layout { words_per_line: WIDTH / 5, lines: 350, bufs: 2, hold_ok: false, format: SampleFormat::Ega6 };
+
+/// Largest layout across every profile; sizes the shared arena.
+const MAX_ARENA_WORDS: usize = max_usize(RGBI4.total_words(), EGA6.total_words());
+
+const fn max_usize(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
@@ -119,7 +180,6 @@ pub struct Params {
 pub enum Command {
     Start(Params),
     Redetect(Params),
-    #[allow(dead_code)]
     Stop,
 }
 
@@ -131,7 +191,7 @@ pub static FRAMES: FrameStore = FrameStore::new();
 
 /// Raw nibble: bit0=R bit1=G bit2=B bit3=I
 #[inline]
-pub fn pixel(fb: &Frame, x: usize, y: usize) -> u8 {
+pub fn pixel(fb: &[u32], x: usize, y: usize) -> u8 {
     ((fb[y * WORDS_PER_LINE + (x >> 3)] >> ((x & 7) * 4)) & 0xF) as u8
 }
 
@@ -150,9 +210,6 @@ pub const CONSUMER_HDMI: usize = 0;
 pub const CONSUMER_CALIBRATE: usize = 1;
 const CONSUMERS: usize = 2;
 
-/// 1 capturing + 1 newest-ready + 1 per consumer = 4 buffers (300 KB).
-pub const NBUF: usize = 4;
-pub const FRAME_BYTES: usize = WORDS_PER_FRAME * 4;
 /// DMA channel used by the capture (DMA_CH0 in main.rs). The HDMI side reads
 /// its write address to measure the capture's progress for genlock.
 pub const CAPTURE_DMA_CH: usize = 0;
@@ -171,8 +228,12 @@ struct State {
 /// core 0 code that takes the critical section in a tight loop.
 const FRAME_LOCK: usize = 24;
 
+/// One physical arena, sized to the largest `Layout` any profile uses,
+/// sliced into that profile's own buffer count and size at boot. Only one
+/// shape is ever live at a time (the active profile's), so the arena never
+/// has to hold two layouts' worth of buffers at once.
 pub struct FrameStore {
-    bufs: UnsafeCell<[Frame; NBUF]>,
+    arena: UnsafeCell<[u32; MAX_ARENA_WORDS]>,
     state: UnsafeCell<State>,
 }
 
@@ -185,7 +246,7 @@ unsafe impl Sync for FrameStore {}
 impl FrameStore {
     const fn new() -> Self {
         Self {
-            bufs: UnsafeCell::new([[0; WORDS_PER_FRAME]; NBUF]),
+            arena: UnsafeCell::new([0; MAX_ARENA_WORDS]),
             state: UnsafeCell::new(State {
                 cap: 0,
                 ready: NONE,
@@ -211,14 +272,21 @@ impl FrameStore {
         pac::SIO.spinlock(FRAME_LOCK).write_value(1);
     }
 
-    fn buf_ptr(&self, i: u8) -> *mut Frame {
-        unsafe { (self.bufs.get() as *mut Frame).add(i as usize) }
+    /// Words per buffer in the active profile's layout.
+    #[inline(always)]
+    fn buf_words(&self) -> usize {
+        crate::profile::active().layout.buf_words()
     }
 
-    /// Address of buffer 0; buffers are contiguous, FRAME_BYTES apart.
+    fn buf_ptr(&self, i: u8) -> *mut u32 {
+        unsafe { (self.arena.get() as *mut u32).add(i as usize * self.buf_words()) }
+    }
+
+    /// Address of buffer 0; buffers are contiguous, `buf_words() * 4` bytes
+    /// apart in the active profile's layout.
     #[inline(always)]
     pub fn base_addr(&self) -> u32 {
-        self.bufs.get() as u32
+        self.arena.get() as u32
     }
 
     /// Raw pointer to buffer `i`, for reading a frame while it is being
@@ -230,26 +298,32 @@ impl FrameStore {
 
     /// Safety: only the capture task may call this, and it must drop the
     /// reference before calling `finish_capture`.
-    unsafe fn capture_buffer(&self) -> &mut Frame {
+    unsafe fn capture_buffer(&self) -> &mut [u32] {
         let i = self.locked(|s| s.cap);
-        &mut *self.buf_ptr(i)
+        core::slice::from_raw_parts_mut(self.buf_ptr(i), self.buf_words())
     }
 
     fn finish_capture(&self) {
         self.locked(|s| {
             s.ready = s.cap;
             s.frames = s.frames.wrapping_add(1);
+            let bufs = crate::profile::active().layout.bufs as u8;
             let mut next = 0u8;
-            while next == s.ready || s.held.contains(&next) {
+            while next < bufs && (next == s.ready || s.held.contains(&next)) {
                 next += 1;
             }
-            s.cap = next;
+            // Every buffer taken (shouldn't happen: the active layout's
+            // `bufs` must leave room for 1 capturing + 1 ready + every
+            // consumer's hold) - stay put rather than walk off the arena.
+            if next < bufs {
+                s.cap = next;
+            }
         });
     }
 
     /// Newest complete frame and its number, for consumer `who`. The frame
     /// stays protected until that consumer calls `acquire` again.
-    pub fn acquire(&self, who: usize) -> Option<(&Frame, u32)> {
+    pub fn acquire(&self, who: usize) -> Option<(&[u32], u32)> {
         let (r, n) = self.locked(|s| {
             if s.ready != NONE {
                 s.held[who] = s.ready;
@@ -259,8 +333,18 @@ impl FrameStore {
         if r == NONE {
             None
         } else {
-            Some((unsafe { &*self.buf_ptr(r) }, n))
+            Some((unsafe { core::slice::from_raw_parts(self.buf_ptr(r), self.buf_words()) }, n))
         }
+    }
+
+    /// Newest complete frame's buffer index and number, *without* holding
+    /// it. For a consumer that keeps its reads safe by staying in phase
+    /// with the capture instead (HDMI on EGA6, see hdmi.rs's EGA_TUNING):
+    /// with only 2 buffers, holding one would leave the capture nowhere to
+    /// go but back onto the frame being shown.
+    pub fn newest(&self) -> Option<(usize, u32)> {
+        let (r, n) = self.locked(|s| (s.ready, s.frames));
+        if r == NONE { None } else { Some((r as usize, n)) }
     }
 
     pub fn frame_count(&self) -> u32 {
@@ -280,7 +364,10 @@ pub struct Capture<const N: usize> {
     dma: DmaChannel<'static>,
     _pins: [Pin<'static, PIO0>; N],
     origin_timing: u8,
-    origin_sample: u8,
+    origin_sample_rgbi4: u8,
+    origin_sample_ega6: u8,
+    cfg_sample_rgbi4: Config<'static, PIO0>,
+    cfg_sample_ega6: Config<'static, PIO0>,
     frame_cfg: u32,
 }
 
@@ -350,8 +437,26 @@ impl<const N: usize> Capture<N> {
             ".wrap",
         );
 
+        // EGA 6-bit sampler: identical timing (still 11 clocks/pixel), just
+        // 6 bits/pixel and autopush every 30 bits (5 pixels; the top 2 bits
+        // of each pushed word are whatever was shifted in just before this
+        // group of 5, not real pixel data - decoding that belongs to the
+        // output side, plan step 5). Needs 6 contiguous RGB pins before the
+        // sync pins (rev2 boards; see board::SYNC_OFF).
+        let sample_ega6_prg = pio_asm!(
+            "    pull block",           // one-time: OSR = pixels - 1
+            ".wrap_target",
+            "    wait 1 irq 4",         // also clears the flag
+            "    mov x, osr",
+            "pixel:",
+            "    in pins, 6 [9]",       // 10 clocks
+            "    jmp x-- pixel",        // +1 = 11 clocks per pixel
+            ".wrap",
+        );
+
         let timing = common.load_program(&timing_prg.program);
-        let sample = common.load_program(&sample_prg.program);
+        let sample_rgbi4 = common.load_program(&sample_prg.program);
+        let sample_ega6 = common.load_program(&sample_ega6_prg.program);
 
         let in_pins: [&Pin<'static, PIO0>; N] = core::array::from_fn(|i| &pins[i]);
         let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2, 0 elsewhere
@@ -367,23 +472,40 @@ impl<const N: usize> Capture<N> {
         };
         sm_timing.set_config(&cfg);
 
-        let mut cfg = Config::default();
-        cfg.use_program(&sample, &[]);
-        cfg.set_in_pins(&in_pins);
-        cfg.shift_in = ShiftConfig {
+        let mut cfg_sample_rgbi4 = Config::default();
+        cfg_sample_rgbi4.use_program(&sample_rgbi4, &[]);
+        cfg_sample_rgbi4.set_in_pins(&in_pins);
+        cfg_sample_rgbi4.shift_in = ShiftConfig {
             threshold: 32,
             direction: ShiftDirection::Right,
             auto_fill: true,
-        };  
-        cfg.shift_out = ShiftConfig {
+        };
+        cfg_sample_rgbi4.shift_out = ShiftConfig {
             threshold: 32,
             direction: ShiftDirection::Right,
             auto_fill: false,
         };
-        sm_sample.set_config(&cfg);
+
+        let mut cfg_sample_ega6 = Config::default();
+        cfg_sample_ega6.use_program(&sample_ega6, &[]);
+        cfg_sample_ega6.set_in_pins(&in_pins);
+        cfg_sample_ega6.shift_in = ShiftConfig {
+            threshold: 30,
+            direction: ShiftDirection::Right,
+            auto_fill: true,
+        };
+        cfg_sample_ega6.shift_out = ShiftConfig {
+            threshold: 32,
+            direction: ShiftDirection::Right,
+            auto_fill: false,
+        };
+
+        // `start()` picks the right one per the active profile's layout.
+        sm_sample.set_config(&cfg_sample_rgbi4);
 
         let origin_timing = timing.origin;
-        let origin_sample = sample.origin;
+        let origin_sample_rgbi4 = sample_rgbi4.origin;
+        let origin_sample_ega6 = sample_ega6.origin;
 
         Self {
             _common: common,
@@ -393,7 +515,10 @@ impl<const N: usize> Capture<N> {
             dma,
             _pins: pins,
             origin_timing,
-            origin_sample,
+            origin_sample_rgbi4,
+            origin_sample_ega6,
+            cfg_sample_rgbi4,
+            cfg_sample_ega6,
             frame_cfg: 0,
         }
     }
@@ -409,13 +534,20 @@ impl<const N: usize> Capture<N> {
 
     fn start(&mut self, p: &Params) {
         self.stop();
+        let layout = crate::profile::active().layout;
+        let (cfg, origin_sample) = match layout.format {
+            SampleFormat::Rgbi4 => (self.cfg_sample_rgbi4, self.origin_sample_rgbi4),
+            SampleFormat::Ega6 => (self.cfg_sample_ega6, self.origin_sample_ega6),
+        };
+        self.sm_sample.set_config(&cfg);
+
         let vskip = p.vskip.max(1);
-        self.frame_cfg = ((LINES as u32 - 1) << 16) | ((vskip - 1) & 0xFFFF);
+        self.frame_cfg = ((layout.lines as u32 - 1) << 16) | ((vskip - 1) & 0xFFFF);
 
         // Re-run each program's one-time startup instructions.
         unsafe {
             self.sm_timing.exec_jmp(self.origin_timing);
-            self.sm_sample.exec_jmp(self.origin_sample);
+            self.sm_sample.exec_jmp(origin_sample);
         }
         self.irq_flags.clear(TIMING_IRQ);
         let _ = self.sm_sample.rx().stalled(); // clear sticky RXSTALL
@@ -544,4 +676,52 @@ fn detect_inverted(n: usize) -> bool {
     let inv = hi * 2 > total;
     set_invert(n, inv);
     inv
+}
+
+/// Sync polarity plus both sync frequencies, e.g. to tell EGA 350-line
+/// (negative VSYNC, ~21.85 kHz HSYNC) from 200-line (positive, ~15.7 kHz).
+/// Busy-polls for about 0.7 s total; call while capture is idle (send
+/// `Command::Stop` first), since this also re-detects and can flip the pad
+/// inversion while it runs, which would otherwise glitch a live picture.
+pub struct Probe {
+    #[allow(dead_code)]
+    pub hsync_inverted: bool,
+    pub vsync_inverted: bool,
+    pub hsync_hz: f32, // 0.0 if no signal
+    pub vsync_hz: f32,
+}
+
+pub fn probe() -> Probe {
+    let (hsync_inverted, vsync_inverted) = detect_sync_polarity();
+    Probe {
+        hsync_inverted,
+        vsync_inverted,
+        hsync_hz: measure_rate(PIN_HSYNC, 100_000),
+        vsync_hz: measure_rate(PIN_VSYNC, 500_000),
+    }
+}
+
+/// Rising-edge rate on pin `n` over a `window_us` sample window, in Hz; 0.0
+/// if fewer than 2 edges were seen (no signal).
+fn measure_rate(n: usize, window_us: u64) -> f32 {
+    let t0 = now_us();
+    let (mut first, mut last, mut edges) = (0u64, 0u64, 0u32);
+    let mut prev = read_pin(n);
+    while now_us() - t0 < window_us {
+        let v = read_pin(n);
+        if v && !prev {
+            let t = now_us();
+            if edges == 0 {
+                first = t;
+            }
+            last = t;
+            edges += 1;
+        }
+        prev = v;
+    }
+    if edges < 2 || last == first {
+        0.0
+    } else {
+        (edges - 1) as f32 * 1e6 / (last - first) as f32
+    }
 }

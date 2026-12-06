@@ -143,7 +143,13 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // dots, so 180 leaves every mode within +/-4 dots; the rest is a real
     // per-mode difference in the TX's horizontal timing that the H position
     // menu item trims. The asm box pattern (TANBOX) programs the 6845 itself and
-    // centres at 176 (hdelay 1935), so it needs H position +4 from this default.
+    // centres at 176 (hdelay 1935).
+    // Those TX runs were visual estimates of the built-in video (the TX now
+    // has an EGA card). A 1000 SX's built-in video, measured exactly with a
+    // 1-dot border screen and the Info Edges line, is lossless at 180, 178,
+    // 181, 176 and 174 dots in modes 4, 6, 8, 9 and 0Ah. 178 is the middle of
+    // that range, so every mode is within 4 dots; a slot with the mode's own
+    // H trim makes it exact.
     // The RL needs about 5 dots less; see TANDY VID II below.
     // Vertical: active line 0 lands on capture row 20 with vskip 17 (measured).
     Profile {
@@ -164,7 +170,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         lines: 262,
         active_lines: 200,
         border: 20,
-        hdelay_dots: 180,
+        hdelay_dots: 178,
         vskip: 17,
         palette: Palette::Cga,
         genlock: true,

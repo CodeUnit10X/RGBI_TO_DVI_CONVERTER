@@ -14,6 +14,9 @@ pub use flash::FlashStore;
 #[cfg(not(feature = "rev2"))]
 pub type Store = FlashStore;
 
+// The 16-byte record codec below is the EEPROM format only; the flash
+// backend (older boards) keeps its own SLT2 page layout.
+#[cfg(feature = "rev2")]
 const MAGIC: u8 = 0xA5;
 
 pub async fn boot_choice<S: RecordStore>(
@@ -69,6 +72,7 @@ impl Record {
             v_offset: (params.vskip as i32 - d.vskip as i32) as i16,
         }
     }
+    #[cfg(feature = "rev2")]
     pub fn write_to(&self, out: &mut [u8; 16]) {
         out[0] = MAGIC;
         out[1] = self.profile_id;
@@ -79,6 +83,7 @@ impl Record {
         out[14..].copy_from_slice(&crc.to_le_bytes());
     }
 
+    #[cfg(feature = "rev2")]
     pub fn from_bytes(b: [u8; 16]) -> Option<Self> {
         if b[0] != MAGIC || crc16(&b[..14]) != u16::from_le_bytes([b[14], b[15]]) ||
             b[1] as usize >= profile::PROFILES.len() {
@@ -94,6 +99,7 @@ impl Record {
     }
 }
 
+#[cfg(feature = "rev2")]
 fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &b in data {
@@ -109,7 +115,7 @@ pub trait RecordStore {
     async fn store(&mut self, slot: usize, profile: &Record) -> Result<(), Self::Error>;
     async fn load(&mut self, slot: usize) -> Result<Option<Record>, Self::Error>;
     async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), Self::Error>;
-    async fn store_last(&mut self, record_id: u16) -> Result<(), Self::Error>;
+    async fn store_last(&mut self, record_id: usize) -> Result<(), Self::Error>;
 }
 
 #[cfg(feature = "rev2")]
@@ -121,7 +127,7 @@ mod eeprom {
 
     use super::{Record, RecordStore};
     use crate::board::RECORD_COUNT;
-    use crate::board::storage::{EEPROM_BYTES, PAGE_SIZE, WRITE_MS};
+    use crate::board::storage::{EEPROM_BYTES, I2C_HZ, PAGE_SIZE, WRITE_MS};
 
     const _: () = assert!(RECORD_COUNT * PAGE_SIZE as usize <= (EEPROM_BYTES - PAGE_SIZE) as usize);
 
@@ -138,7 +144,7 @@ mod eeprom {
             irq: impl Binding<T::Interrupt, i2c::InterruptHandler<T>>,
         ) -> Self {
             let mut cfg = i2c::Config::default();
-            cfg.frequency = 400_000;
+            cfg.frequency = I2C_HZ;
             Self {
                 bus: I2c::new_async(i2c, scl, sda, irq, cfg),
                 dev_address,
@@ -161,14 +167,15 @@ mod eeprom {
 
     impl<T: Instance + 'static> RecordStore for EepromStore<T> {
         type Error = ();
-        async fn store_last(&mut self, record_id: u16) -> Result<(), ()> {
+        async fn store_last(&mut self, record_id: usize) -> Result<(), ()> {
+            if record_id >= RECORD_COUNT { return Err(()); }
             let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; //last page
             let dev = self.dev_address | (byte_addr >> 8) as u8;
             let word = byte_addr as u8;
             //write the latest/last page to our control record
             let mut out: [u8; 3] = [0; 3];
             out[0] = word;
-            out[1..].copy_from_slice(&record_id.to_le_bytes());
+            out[1..].copy_from_slice(&(record_id as u16).to_le_bytes());
             self.bus.write_async(dev as u16, out).await.map_err(|_| ())?;
             self.wait_ready(dev, word).await
         }
@@ -479,8 +486,7 @@ mod flash {
             Ok((rec.as_ref().map(|_| l), rec))
         }
 
-        async fn store_last(&mut self, record_id: u16) -> Result<(), ()> {
-            let i = record_id as usize;
+        async fn store_last(&mut self, i: usize) -> Result<(), ()> {
             if i >= RECORD_COUNT {
                 return Err(());
             }

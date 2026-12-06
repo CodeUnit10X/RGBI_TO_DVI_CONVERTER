@@ -21,11 +21,13 @@ mod save;
 use core::sync::atomic::Ordering;
 use capture::*;
 use embassy_executor::Spawner;
-use embassy_rp::{bind_interrupts, i2c};
+use embassy_rp::bind_interrupts;
+#[cfg(feature = "rev2")]
+use embassy_rp::i2c;
 use embassy_rp::block::ImageDef;
 use embassy_rp::clocks::{ClockConfig, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
-use embassy_rp::peripherals::{DMA_CH0, I2C0, PIO0};
+use embassy_rp::peripherals::{DMA_CH0, PIO0};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
 use embassy_rp::multicore::{spawn_core1, Stack};
 use embassy_rp::watchdog::Watchdog;
@@ -42,7 +44,9 @@ pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioIrq<PIO0>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
-    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
+    // The EEPROM (rev2 only); board::EepromI2c is I2C0.
+    #[cfg(feature = "rev2")]
+    I2C0_IRQ => i2c::InterruptHandler<board::EepromI2c>;
 });
 
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
@@ -76,7 +80,7 @@ fn clock_config() -> ClockConfig {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     //See if we were rebooted and configure clock based on profile
-    let boot_req = profile::reboot_request();
+    let boot_req = profile::take_reboot_request();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
 
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
@@ -85,10 +89,6 @@ async fn main(spawner: Spawner) {
     let mut store = board::open_store!(p, Irqs);
 
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
-
-    //clear the scratch registers,perhaps move this to profile... todo
-    wd.set_scratch(0, 0);
-    wd.set_scratch(1, 0);
 
     let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
 

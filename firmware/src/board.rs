@@ -45,6 +45,11 @@ pub const SYNC_OFF: usize = 6;  // HSYNC at PIN_BASE+6, VSYNC at +7
 #[cfg(not(feature = "rev2"))]
 pub const SYNC_OFF: usize = 4;
 
+/// Whether the capture pins include EGA's secondary colour inputs (B', R'),
+/// which the EGA 350 profile needs. Keep in step with the
+/// `#[cfg(feature = "rev2")]` on that profile in profile.rs.
+pub const HAS_EGA: bool = cfg!(feature = "rev2");
+
 #[cfg(feature = "rev2")]
 pub const CAPTURE_PINS: usize = 8;
 #[cfg(not(feature = "rev2"))]
@@ -85,8 +90,10 @@ pub(crate) use capture_pins;
 cfg_if::cfg_if! {
         if #[cfg(feature = "rev2")] {
             pub mod storage {
-                /// 7-bit I2C address of the EEPROM. 
+                /// 7-bit I2C address of the EEPROM.
                 pub const I2C_ADDR: u8 = 0x50;
+                /// Bus speed: 400 kHz fast mode, supported by both parts.
+                pub const I2C_HZ: u32 = 400_000;
                 /// Usable size in bytes. Final boards: Microchip 24LC08BT (1 KB). The
                 /// prototype's AT24C16 is 2 KB, but using only the first 1 KB is fine.
                 pub const EEPROM_BYTES: u16 = 1024;
@@ -115,7 +122,7 @@ macro_rules! eeprom_bus {
         (
             $p.I2C0,
             $crate::board::storage::I2C_ADDR,
-            ($p.PIN_9, $p.PIN_8), // PLACEHOLDER: set from the rev2 schematic
+            ($p.PIN_9, $p.PIN_8), // SCL GP9, SDA GP8
         )
     };
 }

@@ -25,7 +25,9 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use embassy_rp::pac;
 use embassy_rp::watchdog::Watchdog;
 use crate::board;
-use crate::capture::{Layout, Params, CLKS_PER_DOT, EGA6, RGBI4};
+use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
+#[cfg(feature = "rev2")]
+use crate::capture::EGA6;
 
 /// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes color.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,7 +114,13 @@ impl Profile {
     }
 }
 
-pub static PROFILES: [Profile; 5] = [
+/// Every profile the board can capture. EGA 350 is last and only on boards
+/// that wire EGA's secondary colour inputs (`board::HAS_EGA`): without them
+/// its 6-bit sampler would read HSYNC/VSYNC as colour bits. Keeping it last
+/// means leaving it out shifts no other profile's index, and a saved record
+/// naming it is rejected (`Record::from_bytes` / the flash decoder check
+/// against `PROFILES.len()`).
+pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // Default tuned for BIOS video modes on a Tandy 1000 TX with TGAMODES.COM
     // (modes 4, 6, 8, 9 and 0Ah). Run 1 at 168 dots: the picture sat right of
     // centre by 11, 9, 16, 8 and 13 dots. Run 2 at 187 dots: left of centre by
@@ -235,6 +243,7 @@ pub static PROFILES: [Profile; 5] = [
         genlock: false,
         layout: RGBI4,
     },
+    #[cfg(feature = "rev2")]
     // EGA 350-line (mode 10h / 8x14 text), 21.85 kHz line rate. clk_sys needs
     // 11 x 16.257 MHz = 178.8 MHz, which refdiv 1 cannot reach without
     // exceeding the 1600 MHz VCO limit (12 MHz x fbdiv would need fbdiv 149
@@ -325,11 +334,19 @@ pub fn needs_reboot(from: usize, to: usize) -> bool {
 
 const MAGIC: u32 = 0x7A2D_0000;
 
-/// What the last reboot asked for: scratch 0 holds the profile, scratch 1 an
-/// optional save slot (`MAGIC | slot`). `None` on a power-up.
-/// Call before `embassy_rp::init`: the watchdog registers are always
-/// accessible and scratch 0-3 are free for software.
-pub fn reboot_request() -> Option<(usize, Option<usize>)> {
+/// What the last reboot asked for, clearing the request so a later reset
+/// that isn't ours (the watchdog, a debugger) starts as a power-up: scratch
+/// 0 holds the profile, scratch 1 an optional save slot (`MAGIC | slot`).
+/// `None` on a power-up. Call once, before `embassy_rp::init`: the watchdog
+/// registers are always accessible and scratch 0-3 are free for software.
+pub fn take_reboot_request() -> Option<(usize, Option<usize>)> {
+    let req = read_reboot_request();
+    pac::WATCHDOG.scratch0().write_value(0);
+    pac::WATCHDOG.scratch1().write_value(0);
+    req
+}
+
+fn read_reboot_request() -> Option<(usize, Option<usize>)> {
     let v = pac::WATCHDOG.scratch0().read();
     let i = (v & 0xFFFF) as usize;
     if v & 0xFFFF_0000 != MAGIC || i >= PROFILES.len() {

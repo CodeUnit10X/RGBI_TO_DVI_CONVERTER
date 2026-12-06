@@ -49,7 +49,7 @@ impl Actions {
     pub async fn save_slot(&mut self, i: usize) -> bool {
         let rec = Record::from_current(&self.params);
         let ok = self.store.store(i, &rec).await.is_ok()
-            && self.store.store_last(i as u16).await.is_ok();
+            && self.store.store_last(i).await.is_ok();
         if ok {
             if let Some(slot) = self.records.get_mut(i) {
                 *slot = Some(rec);
@@ -60,7 +60,7 @@ impl Actions {
     }
 
     pub async fn remember_slot(&mut self, i: usize) -> bool {
-        let ok = self.store.store_last(i as u16).await.is_ok();
+        let ok = self.store.store_last(i).await.is_ok();
         if ok {
             self.last = Some(i);
         }

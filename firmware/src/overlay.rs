@@ -7,16 +7,16 @@
 //! pixels drawn 2 dots wide, i.e. 16 x 16 output pixels like 40-column text.
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Left edge of the box in capture words (8 dots each): dot 128.
 pub const OV_X_WORD: usize = 16;
 /// Box width in words: 384 dots.
 pub const OV_WORDS: usize = 48;
-/// Text grid: 24 columns x 14 rows (title, status, note, 10 menu items,
-/// help line).
+/// Text grid: 24 columns x 10 rows (title, 8 rows of items or info, help
+/// line). Each row is 8 captured lines; each column 16 dots.
 pub const COLS: usize = 24;
-pub const ROWS: usize = 14;
+pub const ROWS: usize = 10;
 /// Box height in captured lines: the text rows plus a 4-line bottom margin
 /// (232 output lines).
 pub const OV_LINES: usize = ROWS * 8 + 4;
@@ -24,6 +24,9 @@ pub const OV_LINES: usize = ROWS * 8 + 4;
 pub const OV_Y: usize = (240 - OV_LINES) / 2;
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Captured lines of the box shown, from the top: all of it for the menu,
+/// just the title row for a banner.
+static SHOWN: AtomicUsize = AtomicUsize::new(OV_LINES);
 
 struct Buf(UnsafeCell<[[u32; OV_WORDS]; OV_LINES]>);
 // Safety: core 0 writes, core 1 reads. A frame drawn mid-update may briefly
@@ -37,7 +40,19 @@ pub fn is_on() -> bool {
 }
 
 pub fn show(on: bool) {
+    SHOWN.store(OV_LINES, Ordering::Relaxed);
     ON.store(on, Ordering::Release);
+}
+
+/// Show only row 0 (a one-line notice drawn there).
+pub fn show_banner() {
+    SHOWN.store(8, Ordering::Relaxed);
+    ON.store(true, Ordering::Release);
+}
+
+#[inline(always)]
+pub fn shown_lines() -> usize {
+    SHOWN.load(Ordering::Relaxed)
 }
 
 /// Pointer to overlay row `line` (0..OV_LINES), for core 1.
@@ -53,13 +68,19 @@ pub const fn raw(c: u8) -> u8 {
 
 /// Draw one character. `fg` and `bg` are CGA colour indices.
 pub fn put_char(col: usize, row: usize, ch: u8, fg: u8, bg: u8) {
-    if col >= COLS || row >= ROWS {
-        return;
-    }
     let glyph = font8x8::legacy::BASIC_LEGACY
         .get(ch as usize)
         .copied()
         .unwrap_or([0; 8]);
+    put_glyph(col, row, glyph, fg, bg);
+}
+
+/// Draw an 8 x 8 glyph (font8x8 layout: one byte per line, bit 0 leftmost)
+/// in a character cell. `fg` and `bg` are CGA colour indices.
+pub fn put_glyph(col: usize, row: usize, glyph: [u8; 8], fg: u8, bg: u8) {
+    if col >= COLS || row >= ROWS {
+        return;
+    }
     let (f, b) = (raw(fg) as u32, raw(bg) as u32);
     let buf = unsafe { &mut *BUF.0.get() };
     for (r, bits) in glyph.iter().enumerate() {
@@ -73,6 +94,21 @@ pub fn put_char(col: usize, row: usize, ch: u8, fg: u8, bg: u8) {
                 w |= (c | (c << 4)) << (p * 8); // one font pixel = two dots
             }
             buf[line][col * 2 + half] = w;
+        }
+    }
+}
+
+/// Fill a rectangle in box coordinates: dots across (0..COLS*16), captured
+/// lines down (0..ROWS*8). Clipped to the box. `c` is a CGA colour index.
+pub fn fill(x: usize, y: usize, w: usize, h: usize, c: u8) {
+    let n = raw(c) as u32;
+    let buf = unsafe { &mut *BUF.0.get() };
+    for line in y..(y + h).min(OV_LINES) {
+        for d in x..(x + w).min(OV_WORDS * 8) {
+            // 8 dots per word, leftmost dot in the low nibble.
+            let (word, shift) = (d / 8, (d % 8) * 4);
+            let w = &mut buf[line][word];
+            *w = (*w & !(0xF << shift)) | (n << shift);
         }
     }
 }

@@ -180,7 +180,6 @@ pub struct Params {
 pub enum Command {
     Start(Params),
     Redetect(Params),
-    Stop,
 }
 
 /// Control channel into the capture task.
@@ -577,11 +576,11 @@ pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> !
     detect_sync_polarity();
     let mut running: Option<Params> = None;
     loop {
+        // Idle until the first command (start-up only).
         let Some(params) = running else {
-            if let Command::Start(p) | Command::Redetect(p) = CMD.wait().await {
-                cap.start(&p);
-                running = Some(p);
-            }
+            let (Command::Start(p) | Command::Redetect(p)) = CMD.wait().await;
+            cap.start(&p);
+            running = Some(p);
             continue;
         };
 
@@ -612,10 +611,6 @@ pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> !
                 detect_sync_polarity();
                 cap.start(&p);
                 running = Some(p);
-            }
-            Either3::Second(Command::Stop) => {
-                cap.stop();
-                running = None;
             }
             Either3::Third(()) => {
                 // No signal: restart so the PIO locks cleanly onto the next
@@ -657,6 +652,14 @@ fn now_us() -> u64 {
     Instant::now().as_micros()
 }
 
+/// Whether HSYNC and VSYNC are inverted at the pads, i.e. the source uses
+/// negative sync (as found by the last `detect_sync_polarity`).
+pub fn sync_inverted() -> (bool, bool) {
+    use pac::io::vals::Inover;
+    let inv = |n: usize| pac::IO_BANK0.gpio(n).ctrl().read().inover() == Inover::INVERT;
+    (inv(PIN_HSYNC), inv(PIN_VSYNC))
+}
+
 /// Detect sync polarity and set the pad inversion to match, so the PIO
 /// programs never change. Busy-polls ~100 ms; call while capture is idle.
 pub fn detect_sync_polarity() -> (bool, bool) {
@@ -666,6 +669,7 @@ pub fn detect_sync_polarity() -> (bool, bool) {
 /// Syncs are short pulses: if the pin is mostly high, the source uses
 /// negative sync, so invert the input and the PIO code never changes.
 fn detect_inverted(n: usize) -> bool {
+    crate::sync::disturb(); // flipping the inversion can fake a sync edge
     set_invert(n, false);
     let (mut hi, mut total) = (0u32, 0u32);
     let t0 = now_us();
@@ -676,52 +680,4 @@ fn detect_inverted(n: usize) -> bool {
     let inv = hi * 2 > total;
     set_invert(n, inv);
     inv
-}
-
-/// Sync polarity plus both sync frequencies, e.g. to tell EGA 350-line
-/// (negative VSYNC, ~21.85 kHz HSYNC) from 200-line (positive, ~15.7 kHz).
-/// Busy-polls for about 0.7 s total; call while capture is idle (send
-/// `Command::Stop` first), since this also re-detects and can flip the pad
-/// inversion while it runs, which would otherwise glitch a live picture.
-pub struct Probe {
-    #[allow(dead_code)]
-    pub hsync_inverted: bool,
-    pub vsync_inverted: bool,
-    pub hsync_hz: f32, // 0.0 if no signal
-    pub vsync_hz: f32,
-}
-
-pub fn probe() -> Probe {
-    let (hsync_inverted, vsync_inverted) = detect_sync_polarity();
-    Probe {
-        hsync_inverted,
-        vsync_inverted,
-        hsync_hz: measure_rate(PIN_HSYNC, 100_000),
-        vsync_hz: measure_rate(PIN_VSYNC, 500_000),
-    }
-}
-
-/// Rising-edge rate on pin `n` over a `window_us` sample window, in Hz; 0.0
-/// if fewer than 2 edges were seen (no signal).
-fn measure_rate(n: usize, window_us: u64) -> f32 {
-    let t0 = now_us();
-    let (mut first, mut last, mut edges) = (0u64, 0u64, 0u32);
-    let mut prev = read_pin(n);
-    while now_us() - t0 < window_us {
-        let v = read_pin(n);
-        if v && !prev {
-            let t = now_us();
-            if edges == 0 {
-                first = t;
-            }
-            last = t;
-            edges += 1;
-        }
-        prev = v;
-    }
-    if edges < 2 || last == first {
-        0.0
-    } else {
-        (edges - 1) as f32 * 1e6 / (last - first) as f32
-    }
 }

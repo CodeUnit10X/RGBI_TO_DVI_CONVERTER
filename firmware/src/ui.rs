@@ -1,8 +1,8 @@
 use core::sync::atomic::Ordering;
-use embassy_time::{Duration, Timer, WithTimeout};
+use embassy_time::{Duration, Instant, Timer, WithTimeout};
 use crate::actions::Actions;
 use crate::menu::{self, Menu};
-use crate::{hdmi, profile};
+use crate::{autodetect, hdmi, profile};
 use crate::capture::{Command, CMD};
 
 async fn switch_system(a: &mut Actions, menu: &mut Menu, idx: usize) {
@@ -24,6 +24,8 @@ async fn load_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     let idx = rec.profile_id as usize;
     a.remember_slot(i).await;
     if profile::needs_reboot(profile::active_index(), idx) {
+        // The reboot carries auto-detect's setting: take the slot's.
+        autodetect::ENABLED.store(rec.auto_detect, Ordering::Relaxed);
         menu.say("Rebooting...");
         menu.render(&a.params);
         Timer::after_millis(400).await;
@@ -43,15 +45,37 @@ async fn save_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     menu.say(if ok { "Saved" } else { "Save failed" });
 }
 
+/// Switch where auto-detect says, then say so in a banner. Across clock
+/// families this reboots, and the next boot shows the banner.
+async fn auto_switch(a: &mut Actions, menu: &mut Menu, t: autodetect::Target) {
+    let rec = t.slot.and_then(|i| a.record(i));
+    if let Some(i) = t.slot {
+        if a.last_slot() != Some(i) {
+            a.remember_slot(i).await; // power-up starts here next time
+        }
+    }
+    if profile::needs_reboot(profile::active_index(), t.profile) {
+        a.reboot_announced(t.profile, t.slot.filter(|_| rec.is_some()));
+    }
+    match &rec {
+        Some(r) => a.load_live(r),
+        None => a.switch_live(t.profile),
+    }
+    // A slot saved with auto-detect off mustn't turn it off by being picked.
+    autodetect::ENABLED.store(true, Ordering::Relaxed);
+    a.restart().await;
+    menu.set_system(t.profile, a.params);
+    run_calibration(a, menu).await;
+    menu.banner(t.profile);
+}
+
 async fn run_calibration(a: &mut Actions, menu: &mut Menu) {
     let r = a.calibrate().await;
     menu.calibrated(&r);
 }
 
-async fn run_detect(a: &mut Actions, menu: &mut Menu) {
-    let p = a.detect().await;
-    menu.set_detect(p);
-}
+/// How long an auto-detect banner stays up.
+const BANNER: Duration = Duration::from_secs(2);
 
 #[embassy_executor::task]
 pub async fn ui_task(mut a: Actions) -> ! {
@@ -59,10 +83,17 @@ pub async fn ui_task(mut a: Actions) -> ! {
     Timer::after_millis(100).await;
 
     let mut had_signal = false;
+    let mut detector = autodetect::Detector::new();
+    // While a banner (one-line notice, menu closed) is up: when it goes.
+    let mut banner_until: Option<Instant> = None;
     let mut menu = menu::Menu::new(profile::active_index(),
                                    profile::active().params(),
                                    a.records,
                                    a.last_record());
+    if autodetect::ANNOUNCE.load(Ordering::Relaxed) {
+        menu.banner(profile::active_index());
+        banner_until = Some(Instant::now() + BANNER);
+    }
     loop {
         let button = menu::BUTTONS.receive().with_timeout(Duration::from_millis(250)).await.ok();
 
@@ -75,10 +106,6 @@ pub async fn ui_task(mut a: Actions) -> ! {
                 menu::Action::Calibrate => {
                     menu.render(&a.params); // show "Calibrating..."
                     run_calibration(&mut a, &mut menu).await;
-                }
-                menu::Action::Detect => {
-                    menu.render(&a.params); // show "Detecting..."
-                    run_detect(&mut a, &mut menu).await;
                 }
                 menu::Action::SetSystem(i) => {
                     switch_system(&mut a, &mut menu, i).await;
@@ -112,5 +139,21 @@ pub async fn ui_task(mut a: Actions) -> ! {
             }
         }
         had_signal = signal;
+
+        // Auto-detect (paused while the menu is open, so it never switches
+        // under someone choosing a profile by hand).
+        if menu.open {
+            detector.reset();
+            banner_until = None;
+        } else if let Some(t) = detector.poll(profile::active_index(), &a.records, a.last_slot()) {
+            auto_switch(&mut a, &mut menu, t).await;
+            banner_until = Some(Instant::now() + BANNER);
+        }
+        if banner_until.is_some_and(|t| Instant::now() >= t) {
+            banner_until = None;
+            if !menu.open {
+                crate::overlay::show(false);
+            }
+        }
     }
 }

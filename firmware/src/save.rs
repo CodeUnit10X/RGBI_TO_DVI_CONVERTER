@@ -53,6 +53,9 @@ pub struct Record {
     pub low_latency_en: bool,
     pub h_offset: i16,
     pub v_offset: i16,
+    /// Auto-detect on (stored in a byte older firmware wrote as 0, so old
+    /// records load with it off).
+    pub auto_detect: bool,
 }
 impl Record {
 
@@ -70,6 +73,7 @@ impl Record {
             low_latency_en: hdmi::GENLOCK.load(Ordering::Relaxed),
             h_offset: (params.hdelay as i32 - d.hdelay as i32) as i16,
             v_offset: (params.vskip as i32 - d.vskip as i32) as i16,
+            auto_detect: crate::autodetect::ENABLED.load(Ordering::Relaxed),
         }
     }
     #[cfg(feature = "rev2")]
@@ -79,6 +83,7 @@ impl Record {
         out[2] = if self.low_latency_en { 0x01 } else { 0x00 };
         out[3..5].copy_from_slice(&self.h_offset.to_le_bytes());
         out[5..7].copy_from_slice(&self.v_offset.to_le_bytes());
+        out[7] = self.auto_detect as u8;
         let crc = crc16(&out[..14]);
         out[14..].copy_from_slice(&crc.to_le_bytes());
     }
@@ -95,6 +100,7 @@ impl Record {
             low_latency_en: b[2] == 0x01,
             h_offset: i16::from_le_bytes([b[3], b[4]]),
             v_offset: i16::from_le_bytes([b[5], b[6]]),
+            auto_detect: b[7] == 1,
         })
     }
 }
@@ -374,6 +380,7 @@ mod flash {
             low_latency_en: b[2] != 0,
             h_offset: i16::from_le_bytes([b[4], b[5]]),
             v_offset: i16::from_le_bytes([b[6], b[7]]),
+            auto_detect: b[3] == 1,
         })
     }
 
@@ -381,7 +388,7 @@ mod flash {
         out[0] = 1;
         out[1] = r.profile_id;
         out[2] = r.low_latency_en as u8;
-        out[3] = 0;
+        out[3] = r.auto_detect as u8;
         out[4..6].copy_from_slice(&r.h_offset.to_le_bytes());
         out[6..8].copy_from_slice(&r.v_offset.to_le_bytes());
     }

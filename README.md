@@ -24,20 +24,22 @@ Currently supported modes are shown in the following table.
 | EGA  | Eh  | 640 x 200 | 16 | |
 | EGA HI-Res| Fh| 640 x 350| 2 ||
 | EGA Hi-Res| 10h| 640 x 350| 16||
-| Plantronics ColorPlus |  | 320x200, 640x200 | 16 / 4 |  |
+| Plantronics ColorPlus | ** | 320x200, 640x200 | 16 / 4 |  |
 | Commodore 128 | ** | 640x200 | 16 (RGBI) |  |
 
 
 * These modes do not have BIOS int 10h, they are used by writing directly to video memory.
-** Untested I don't own a Commodore.
+** Untested I don't own a Commodore/Plantronics.
 
 Only TTL outputs are currently supported, there are no plans for composite outputs.
 
 ![PCB Assembly](docs/images/pcbv2.jpg)
 
-![Screen](docs/images/screen.jpg)
-
 ![PCB Assembly](docs/images/connection.jpg)
+
+![kq5](docs/images/kq5.jpg)
+
+![Ultima](docs/images/screen.jpg)
 
 ![3D Printed Enclosure](docs/images/enclosure.jpg)
 
@@ -59,7 +61,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 ## Hardware
 
 - Bare RP2350A
-- USB-C connector, HDMI-A styke connector, header for a short cable to the source machine
+- USB-C connector, HDMI-A style connector, header for a short cable to the source machine
 - Optional fuse footprint on HDMI +5V
 - 3D-printed enclosure with screws into printed bosses
 
@@ -68,10 +70,39 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 
 v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors.
 
-## Availablity 
+## Availability 
 
 I could make PCB's available if there is enough interest, this would require assembly and this board isn't really 
 practical for hand soldering even with a hot air rework station unless your a pro.  Selling complete boards is a bit more
 of an issue as it would require FCC 15b certification, to sell legally.  That can be a bit expensive process.  If there
 was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
 
+## Menus
+
+The system is controlled via the on screen display.  
+
+Depress the joystick to enable the OSD.  Navigate menu items with up and down stick movement.  Make adjustments with the 
+left and right stick movements.
+
+To enter the Info submenu depress the joystick while that menu item is selected.
+
+- **System** menu item allows the selection of several presets, EGA 200, EGA 350, Tandy 1/2, IBM CGA, C128.  Right and left 
+  to select, push to enable.
+- **H position** Shifts horizontal capture left or right
+- **V position** Shifts vertical capture left or right
+- **Low Latency** enables genlock for lossless conversion
+- **Auto detect** enables auto detection of mode changes.  This is useful for example when you start a game on a dos system it will generally change modes
+- **Calibrate Now** force calibration of the signal
+- **Load <N>**  Allows you to toggle through saved slots
+- **Save** Save the current settings to a slot
+- **Info** Display diagnostic info
+- **Restart(update)** reboots the MCU into update mode so new firmware can be loaded.  This is the same as depressing bootsel at power on.
+- **Exit** Exit the osd menu
+
+![OSD1](docs/images/osd1.jpg)
+
+
+
+![OSD2](docs/images/osd2.jpg)
+![OSD3](docs/images/osd3.jpg)
+![OSD4](docs/images/osd4.jpg)

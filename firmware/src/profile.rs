@@ -66,14 +66,12 @@ pub struct Profile {
     pub post_div1: u32,
     pub post_div2: u32,
     /// PLL_USB settings (clk_hstx, which drives the HSTX pixel clock at
-    /// clk_hstx / 5) from the same 12 MHz crystal. Every profile but
-    /// EGA-350 targets the shared 126 MHz (25.2 MHz pixel clock, the usual
-    /// 640x480 VGA-ish timing). EGA-350 instead targets clk_hstx =~87.75
-    /// MHz (pixel clock =~17.55 MHz), so the output's ~45.67 us/line
-    /// matches its own measured ~45.66 us/line source rate - EGA's source
-    /// is slower than 25.2 MHz's ~31.79 us/line would give it, which made a
-    /// strict 1:1 row mapping always run the output ahead of capture
-    /// partway through every frame.
+    /// clk_hstx / 5) from the same 12 MHz crystal. Every profile uses the
+    /// shared 126 MHz (25.2 MHz pixel clock, 640x480 timing): receivers
+    /// reject pixel clocks of about 20 MHz and below, so EGA 350's slower
+    /// lines are handled by genlocking the frame rate instead (hdmi.rs's
+    /// EGA_TUNING). Because this never differs, profile switches only move
+    /// PLL_SYS (clock.rs).
     pub usb_refdiv: u32,
     pub usb_fbdiv: u32,
     pub usb_post_div1: u32,

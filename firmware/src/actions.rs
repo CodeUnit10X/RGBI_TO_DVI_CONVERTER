@@ -5,7 +5,7 @@ use embassy_time::Timer;
 use static_cell::ConstStaticCell;
 use crate::board::RECORD_COUNT;
 use crate::calibrate::{self, wait_frame, Snapshot, SNAP_WORDS};
-use crate::capture::{self, Command, Params, CMD, FRAMES};
+use crate::capture::{Command, Params, CMD, FRAMES};
 use crate::{hdmi, profile, save};
 use crate::save::{Record, RecordStore};
 
@@ -38,11 +38,16 @@ impl Actions {
         self.last.unwrap_or(0)
     }
 
+    pub fn last_slot(&self) -> Option<usize> {
+        self.last
+    }
+
     /// Apply a saved record live.
     pub fn load_live(&mut self, r: &Record) {
         profile::set_active(r.profile_id as usize);
         hdmi::apply_profile();
         hdmi::GENLOCK.store(r.low_latency_en, Ordering::Relaxed);
+        crate::autodetect::ENABLED.store(r.auto_detect, Ordering::Relaxed);
         self.params = Record::params(r);
     }
 
@@ -90,17 +95,6 @@ impl Actions {
         calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await
     }
 
-    /// Measure sync polarity and frequencies (menu's "Detect"). Stops capture
-    /// for about 0.7 s, then resumes it with the current params.
-    pub async fn detect(&mut self) -> capture::Probe {
-        CMD.signal(Command::Stop);
-        Timer::after_millis(5).await;
-        let probe = capture::probe();
-        CMD.signal(Command::Start(self.params));
-        Timer::after_millis(2).await;
-        probe
-    }
-
     /// Live profile switch (clock and palette unchanged).
     pub fn switch_live(&mut self, idx: usize) {
         profile::set_active(idx);
@@ -110,6 +104,11 @@ impl Actions {
 
     pub fn reboot_into(&mut self, idx: usize, slot: Option<usize>) -> ! {
         profile::reboot_into(&mut self.watchdog, idx, slot)
+    }
+
+    /// `reboot_into` for an auto-detect switch: the next boot announces it.
+    pub fn reboot_announced(&mut self, idx: usize, slot: Option<usize>) -> ! {
+        profile::reboot_with(&mut self.watchdog, idx, slot, true)
     }
 
     pub fn bootsel(&self) {

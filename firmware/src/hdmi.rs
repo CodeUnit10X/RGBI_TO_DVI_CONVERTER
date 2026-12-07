@@ -47,7 +47,7 @@ use embassy_time::Instant;
 use crate::capture::{
     to_cga, CAPTURE_DMA_CH, CONSUMER_HDMI, FRAMES, LINES, WIDTH, WORDS_PER_LINE,
 };
-use crate::overlay::{self, OV_LINES, OV_WORDS, OV_X_WORD, OV_Y};
+use crate::overlay::{self, OV_WORDS, OV_X_WORD, OV_Y};
 use crate::profile::{self, Palette};
 
 /// 0 = not started, 1 = entered run(), 2 = clock and reset done,
@@ -681,7 +681,7 @@ impl Pending {
             PixelLut::Rgbi4(_) => line,
             PixelLut::Ega6(..) => (line + EGA_BORDER as usize) / 2,
         };
-        let ov = if overlay::is_on() && ov_line >= OV_Y && ov_line < OV_Y + OV_LINES {
+        let ov = if overlay::is_on() && ov_line >= OV_Y && ov_line < OV_Y + overlay::shown_lines() {
             overlay::row_ptr(ov_line - OV_Y)
         } else {
             core::ptr::null()

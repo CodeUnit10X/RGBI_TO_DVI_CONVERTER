@@ -36,9 +36,23 @@ pub enum Palette {
     Cga,
 }
 
+/// The video hardware a profile is for. Auto-detect can only tell profiles
+/// apart by timing, so when several fit it stays with the active card's own
+/// (an EGA card dropping from 350 to 200 lines lands on EGA 200, not on a
+/// Tandy profile that happens to share the timing).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Card {
+    Tandy,
+    Cga,
+    C128,
+    Ega,
+}
+
 pub struct Profile {
-    /// Menu label, at most 12 characters.
+    /// Menu label, at most 12 characters: the card or machine, plus the
+    /// mode family when one card needs several profiles.
     pub name: &'static str,
+    pub card: Card,
     /// One-line description shown in the menu, at most 24 characters.
     pub note: &'static str,
     /// clk_sys = 11 x dot clock.
@@ -114,26 +128,34 @@ impl Profile {
     }
 }
 
-/// Every profile the board can capture. EGA 350 is last and only on boards
-/// that wire EGA's secondary colour inputs (`board::HAS_EGA`): without them
-/// its 6-bit sampler would read HSYNC/VSYNC as colour bits. Keeping it last
-/// means leaving it out shifts no other profile's index, and a saved record
-/// naming it is rejected (`Record::from_bytes` / the flash decoder check
-/// against `PROFILES.len()`).
-pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
+/// Every profile the board can capture. Saved records name a profile by its
+/// index here, so new profiles go at the end. EGA 350 is only on boards
+/// that wire EGA's secondary color inputs (`board::HAS_EGA`): without them
+/// its 6-bit sampler would read HSYNC/VSYNC as color bits. On those boards
+/// EGA 200 takes its index (4); rev1 never had a profile 4 before EGA 200,
+/// so no saved record changes meaning, and rev1 and rev2 records are kept
+/// in different stores anyway.
+pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // Default tuned for BIOS video modes on a Tandy 1000 TX with TGAMODES.COM
     // (modes 4, 6, 8, 9 and 0Ah). Run 1 at 168 dots: the picture sat right of
-    // centre by 11, 9, 16, 8 and 13 dots. Run 2 at 187 dots: left of centre by
-    // about 7, 9, 3, 11 and 6 dots. Both runs centre the modes at about 179.5
+    // centre by 11, 9, 16, 8 and 13 dots. Run 2 at 187 dots: left of center by
+    // about 7, 9, 3, 11 and 6 dots. Both runs center the modes at about 179.5
     // dots, so 180 leaves every mode within +/-4 dots; the rest is a real
     // per-mode difference in the TX's horizontal timing that the H position
     // menu item trims. The asm box pattern (TANBOX) programs the 6845 itself and
-    // centres at 176 (hdelay 1935), so it needs H position +4 from this default.
-    // The RL needs about 5 dots less; see TANDY GFX 2 below.
+    // centres at 176 (hdelay 1935).
+    // Those TX runs were visual estimates of the built-in video (the TX now
+    // has an EGA card). A 1000 SX's built-in video, measured exactly with a
+    // 1-dot border screen and the Info Edges line, is lossless at 180, 178,
+    // 181, 176 and 174 dots in modes 4, 6, 8, 9 and 0Ah. 178 is the middle of
+    // that range, so every mode is within 4 dots; a slot with the mode's own
+    // H trim makes it exact.
+    // The RL needs about 5 dots less; see TANDY VID II below.
     // Vertical: active line 0 lands on capture row 20 with vskip 17 (measured).
     Profile {
-        name: "TANDY 1000",
-        note: "640x200 15.7K 60HZ RGBI",
+        name: "TANDY VID I",
+        card: Card::Tandy,
+        note: "1000/A/EX/HX/SX/TX",
         sys_hz: 157_500_000,
         refdiv: 1,
         fbdiv: 105,
@@ -148,7 +170,7 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
         lines: 262,
         active_lines: 200,
         border: 20,
-        hdelay_dots: 180,
+        hdelay_dots: 178,
         vskip: 17,
         palette: Palette::Cga,
         genlock: true,
@@ -157,14 +179,15 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // Tandy Graphics 2: same timing as TANDY 1000 but centred for the Tandy
     // 1000 RL (Video II), and probably the other machines that run later
     // Tandy video. TGAMODES.COM on an RL with the 180-dot default: picture left
-    // of centre by about 8, 1, 3, 7, 2 and 8 dots in modes 4, 6, 8, 9, 0Ah and
+    // of center by about 8, 1, 3, 7, 2 and 8 dots in modes 4, 6, 8, 9, 0Ah and
     // E (mean 4.8), so 175 dots. The menu name is short because the System row
     // is only 24 columns wide; the note carries the full name. Vertical: the
     // RL's BIOS modes 4, 6, 8, 9 and 0Ah all put picture lines 19..218 at vskip
     // 17 (ideal 20..219), so 16; mode E sits 2 lines higher still (17..216).
     Profile {
-        name: "TANDY GFX 2",
-        note: "TANDY GRAPHICS 2 RGBI",
+        name: "TANDY VID II",
+        card: Card::Tandy,
+        note: "SL/TL/RL 640x200 16 COL",
         sys_hz: 157_500_000,
         refdiv: 1,
         fbdiv: 105,
@@ -194,7 +217,8 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // gate array is probably closer to the Tandy, so try that profile for it.
     Profile {
         name: "IBM CGA",
-        note: "CGA/PLANTRONICS 15.7K",
+        card: Card::Cga,
+        note: "CGA/PLANTRONICS 200-LINE",
         sys_hz: 157_500_000,
         refdiv: 1,
         fbdiv: 105,
@@ -222,7 +246,8 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // Nominal, and 59.65 Hz is 0.5% off HDMI, so no genlock by default.
     Profile {
         name: "C128 80COL",
-        note: "VDC 640x200 16MHZ RGBI",
+        card: Card::C128,
+        note: "VDC 640x200 RGBI",
         sys_hz: 176_000_000,
         refdiv: 1,
         fbdiv: 88,
@@ -259,7 +284,11 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // 4-bit/240-line capture (step 2), H +45 from the 156-dot guess landed
     // on 111 and V +0 meant the 15-line vskip guess was already right. On
     // the full EGA6 capture/display (640x350, genlocked), H needed one more
-    // dot, so 112; vskip 15 still right.
+    // dot, so 112; vskip 15 still right. The Info Edges check against a
+    // screen with a 1-dot border then settled it at 110: L350 R350 there,
+    // L2 R0 one dot later (left border line lost), L0 R2 one dot earlier.
+    // (An earlier colour-bar check gave 111, misled by the menu's H readout,
+    // which truncated the calibrated phase offset instead of rounding.)
     //
     // Genlock is required (hdmi.rs forces it on for this layout whatever
     // the Low latency setting says): EGA6 has only 2 buffers, and the
@@ -281,7 +310,8 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
     // sync. Neither is needed once the display reads complete frames.
     Profile {
         name: "EGA 350",
-        note: "EGA 10H 640x350 21.9K",
+        card: Card::Ega,
+        note: "EGA 640x350 64 COLOR",
         sys_hz: 178_800_000,
         refdiv: 2,
         fbdiv: 149,
@@ -296,11 +326,48 @@ pub static PROFILES: [Profile; 4 + board::HAS_EGA as usize] = [
         lines: 366,
         active_lines: 350,
         border: 0,
-        hdelay_dots: 112,
+        hdelay_dots: 110,
         vskip: 15,
         palette: Palette::Cga,
         genlock: true,
         layout: EGA6,
+    },
+    // EGA card in its 200-line modes (0-7, 0Dh 320x200x16, 0Eh 640x200x16).
+    // The card then sends the same signal as CGA - 15.70 kHz, 262 lines,
+    // positive VSYNC, plain RGBI with pin 6 as intensity - and an EGA
+    // monitor shows it the way a CGA one would, so this is IBM CGA's capture
+    // under the card's own name. Its own entry also gives it its own slot
+    // offsets (an EGA card's picture need not start where a CGA's does) and
+    // keeps auto-detect on EGA profiles when the card changes mode. Timing
+    // copied from IBM CGA except hdelay_dots: on a real EGA card in mode 0Dh
+    // (320x200, 1-dot border screen) the Info Edges check read L200 R200
+    // only at H +9 from CGA's 191, so 182 - the card starts its picture 9
+    // dots sooner after HSYNC than a CGA card. vskip 17 holds: L200 means
+    // the left border line fills every counted row.
+    // Last, after EGA 350, so adding it moved no saved profile index.
+    Profile {
+        name: "EGA 200",
+        card: Card::Ega,
+        note: "EGA 320/640x200 16 COL",
+        sys_hz: 157_500_000,
+        refdiv: 1,
+        fbdiv: 105,
+        post_div1: 4,
+        post_div2: 2,
+        usb_refdiv: 1,
+        usb_fbdiv: 126,
+        usb_post_div1: 6,
+        usb_post_div2: 2,
+        hsync_hz: 15699.76,
+        vsync_hz: 59.923,
+        lines: 262,
+        active_lines: 200,
+        border: 20,
+        hdelay_dots: 182,
+        vskip: 17,
+        palette: Palette::Cga,
+        genlock: true,
+        layout: RGBI4,
     },
 ];
 
@@ -346,6 +413,14 @@ pub fn take_reboot_request() -> Option<(usize, Option<usize>)> {
     req
 }
 
+/// The auto-detect state a reboot carried: (enabled, switched by
+/// auto-detect). `None` on a power-up. Clears it, like `take_reboot_request`.
+pub fn take_auto_state() -> Option<(bool, bool)> {
+    let v = pac::WATCHDOG.scratch2().read();
+    pac::WATCHDOG.scratch2().write_value(0);
+    (v & 0xFFFF_0000 == MAGIC).then_some((v & 1 != 0, v & 2 != 0))
+}
+
 fn read_reboot_request() -> Option<(usize, Option<usize>)> {
     let v = pac::WATCHDOG.scratch0().read();
     let i = (v & 0xFFFF) as usize;
@@ -361,8 +436,17 @@ fn read_reboot_request() -> Option<(usize, Option<usize>)> {
 /// Remember `idx` (and optionally a save slot) and reset the chip; `main`
 /// picks it up on the way back up.
 pub fn reboot_into(wd: &mut Watchdog, idx: usize, slot: Option<usize>) -> ! {
+    reboot_with(wd, idx, slot, false)
+}
+
+/// `reboot_into`, also carrying the auto-detect setting (which a profile
+/// with no slot has nowhere else to keep) and whether the switch was
+/// auto-detect's, so the next boot can say so.
+pub fn reboot_with(wd: &mut Watchdog, idx: usize, slot: Option<usize>, announce: bool) -> ! {
+    let auto = crate::autodetect::ENABLED.load(Ordering::Relaxed);
     wd.set_scratch(0, MAGIC | idx as u32);
     wd.set_scratch(1, slot.map_or(0, |s| MAGIC | s as u32));
+    wd.set_scratch(2, MAGIC | auto as u32 | (announce as u32) << 1);
     wd.trigger_reset();
     loop {
         cortex_m::asm::wfi();

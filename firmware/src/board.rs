@@ -45,6 +45,12 @@ pub const SYNC_OFF: usize = 6;  // HSYNC at PIN_BASE+6, VSYNC at +7
 #[cfg(not(feature = "rev2"))]
 pub const SYNC_OFF: usize = 4;
 
+/// Board revision, shown on the menu's Info page.
+#[cfg(feature = "rev2")]
+pub const NAME: &str = "rev2";
+#[cfg(feature = "rev1")]
+pub const NAME: &str = "rev1";
+
 /// Whether the capture pins include EGA's secondary colour inputs (B', R'),
 /// which the EGA 350 profile needs. Keep in step with the
 /// `#[cfg(feature = "rev2")]` on that profile in profile.rs.

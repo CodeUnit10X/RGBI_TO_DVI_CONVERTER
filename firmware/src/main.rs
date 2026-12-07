@@ -17,6 +17,8 @@ mod profile;
 mod actions;
 mod ui;
 mod save;
+mod sync;
+mod autodetect;
 
 use core::sync::atomic::Ordering;
 use capture::*;
@@ -27,7 +29,7 @@ use embassy_rp::i2c;
 use embassy_rp::block::ImageDef;
 use embassy_rp::clocks::{ClockConfig, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
-use embassy_rp::peripherals::{DMA_CH0, PIO0};
+use embassy_rp::peripherals::{DMA_CH0, PIO0, PIO1};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
 use embassy_rp::multicore::{spawn_core1, Stack};
 use embassy_rp::watchdog::Watchdog;
@@ -43,6 +45,7 @@ pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioIrq<PIO0>;
+    PIO1_IRQ_0 => PioIrq<PIO1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
     // The EEPROM (rev2 only); board::EepromI2c is I2C0.
     #[cfg(feature = "rev2")]
@@ -52,7 +55,7 @@ bind_interrupts!(struct Irqs {
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
 
 /// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
-/// 157.5 MHz (TGA1,2/CGA/PCjr), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
+/// 157.5 MHz (Tandy/CGA/PCjr/EGA 200), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
 /// which needs refdiv 2; see profile.rs). The profile is chosen before this
 /// runs, from the value the last reboot left in watchdog scratch.
 fn clock_config() -> ClockConfig {
@@ -81,6 +84,7 @@ fn clock_config() -> ClockConfig {
 async fn main(spawner: Spawner) {
     //See if we were rebooted and configure clock based on profile
     let boot_req = profile::take_reboot_request();
+    let boot_auto = profile::take_auto_state();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
 
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
@@ -91,6 +95,13 @@ async fn main(spawner: Spawner) {
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
 
     let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
+
+    // Auto-detect: a reboot carries the running setting (and whether
+    // auto-detect caused it); a power-up takes the record's.
+    let (auto, announce) =
+        boot_auto.unwrap_or((rec.as_ref().is_some_and(|r| r.auto_detect), false));
+    autodetect::ENABLED.store(auto, Ordering::Relaxed);
+    autodetect::ANNOUNCE.store(announce, Ordering::Relaxed);
 
     // Power-up only: the clock came up as profile 0's. If the saved profile
     // needs the other family, reboot with a request so the next boot is correct.
@@ -114,6 +125,10 @@ async fn main(spawner: Spawner) {
     let pins = board::capture_pins!(common, p);
     let cap = Capture::new(common, irq_flags, sm0, sm1, cap_dma, pins);
 
+    // Background line counter (sync.rs): reads the same sync pins on PIO1.
+    let Pio { common: common1, sm0: sync_sm, .. } = Pio::new(p.PIO1, Irqs);
+    let sync_counter = sync::SyncCounter::new(common1, sync_sm);
+
     let (dma10, dma11) = (p.DMA_CH10, p.DMA_CH11);
     spawn_core1(p.CORE1, CORE1_STACK.take(), move || {
         let _reserved = (dma10, dma11);
@@ -125,6 +140,7 @@ async fn main(spawner: Spawner) {
 
     //start async tasks
     spawner.spawn(capture_task(cap).unwrap());
+    spawner.spawn(sync::sync_task(sync_counter).unwrap());
     spawner.spawn(ui_task(actions).unwrap());
 }
 

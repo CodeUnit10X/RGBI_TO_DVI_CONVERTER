@@ -81,6 +81,7 @@
 //! (core 1).
 
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_futures::select::{select3, Either3};
 use embassy_rp::dma::Channel as DmaChannel;
@@ -180,10 +181,30 @@ pub struct Params {
 pub enum Command {
     Start(Params),
     Redetect(Params),
+    /// Stop capturing and go idle until the next Start (a live profile
+    /// family switch: see `halt`).
+    Halt,
 }
 
 /// Control channel into the capture task.
 pub static CMD: Signal<CriticalSectionRawMutex, Command> = Signal::new();
+
+/// The capture task is idle: no PIO or DMA writing to the frame store.
+static IDLE: AtomicBool = AtomicBool::new(true);
+
+/// Stop the capture and wait until it is idle (at most `timeout_ms`). False
+/// if it didn't stop in time.
+pub async fn halt(timeout_ms: u64) -> bool {
+    CMD.signal(Command::Halt);
+    let t0 = Instant::now();
+    while !IDLE.load(Ordering::Acquire) {
+        if Instant::now() - t0 > embassy_time::Duration::from_millis(timeout_ms) {
+            return false;
+        }
+        Timer::after_millis(1).await;
+    }
+    true
+}
 
 /// Shared triple-buffered frame store.
 pub static FRAMES: FrameStore = FrameStore::new();
@@ -264,6 +285,17 @@ impl FrameStore {
             pac::SIO.spinlock(FRAME_LOCK).write_value(1);
             r
         })
+    }
+
+    /// Forget every buffer, for a layout change (the buffer count and size
+    /// change with it). Only while the capture is halted and no consumer
+    /// reads: core 1 held (hdmi::hold), calibration not running.
+    pub fn reset(&self) {
+        self.locked(|s| {
+            s.cap = 0;
+            s.ready = NONE;
+            s.held = [NONE; CONSUMERS];
+        });
     }
 
     /// Release the lock in case a previous run left it taken (debugger reset).
@@ -381,7 +413,7 @@ impl<const N: usize> Capture<N> {
         pins: [Pin<'static, PIO0>; N],
     ) -> Self {
         assert_eq!(
-            embassy_rp::clocks::clk_sys_freq(),
+            crate::clock::sys_hz(),
             crate::profile::active().sys_hz,
             "clk_sys must be 11 x the dot clock of the active profile"
         );
@@ -576,9 +608,18 @@ pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> !
     detect_sync_polarity();
     let mut running: Option<Params> = None;
     loop {
-        // Idle until the first command (start-up only).
+        // Idle until a Start (at start-up, and after a Halt).
         let Some(params) = running else {
-            let (Command::Start(p) | Command::Redetect(p)) = CMD.wait().await;
+            IDLE.store(true, Ordering::Release);
+            let (p, detect) = match CMD.wait().await {
+                Command::Start(p) => (p, false),
+                Command::Redetect(p) => (p, true),
+                Command::Halt => continue,
+            };
+            IDLE.store(false, Ordering::Release);
+            if detect {
+                detect_sync_polarity();
+            }
             cap.start(&p);
             running = Some(p);
             continue;
@@ -611,6 +652,11 @@ pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> !
                 detect_sync_polarity();
                 cap.start(&p);
                 running = Some(p);
+            }
+            Either3::Second(Command::Halt) => {
+                // The DMA transfer was dropped (aborted) by select3.
+                cap.stop();
+                running = None;
             }
             Either3::Third(()) => {
                 // No signal: restart so the PIO locks cleanly onto the next

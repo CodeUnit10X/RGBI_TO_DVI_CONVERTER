@@ -343,7 +343,9 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // (320x200, 1-dot border screen) the Info Edges check read L200 R200
     // only at H +9 from CGA's 191, so 182 - the card starts its picture 9
     // dots sooner after HSYNC than a CGA card. vskip 17 holds: L200 means
-    // the left border line fills every counted row.
+    // the left border line fills every counted row. Mode 0Eh (640x200x16)
+    // is also exact at 182. The card's CGA-compatible modes 4 and 5 start
+    // 7 dots later (exact at 189): a slot with H -7 for those.
     // Last, after EGA 350, so adding it moved no saved profile index.
     Profile {
         name: "EGA 200",
@@ -385,16 +387,24 @@ pub fn set_active(i: usize) {
     ACTIVE.store(i.min(PROFILES.len() - 1), Ordering::Relaxed);
 }
 
-/// Switching needs a reboot if clk_sys, clk_hstx or the palette (all fixed
-/// when core 1 starts) would change.
+/// Switching needs a reboot if clk_hstx or the palette (both fixed when
+/// core 1 starts) would change. A clk_sys change doesn't: see
+/// `family_change` and clock.rs. No two profiles differ in these
+/// today; this stays as the fallback.
 pub fn needs_reboot(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);
-    a.sys_hz != b.sys_hz
-        || a.palette != b.palette
+    a.palette != b.palette
         || a.usb_refdiv != b.usb_refdiv
         || a.usb_fbdiv != b.usb_fbdiv
         || a.usb_post_div1 != b.usb_post_div1
         || a.usb_post_div2 != b.usb_post_div2
+}
+
+/// Switching moves clk_sys (a live family switch: actions.rs) if the two
+/// profiles are in different clock families, or the layout changes.
+pub fn family_change(from: usize, to: usize) -> bool {
+    let (a, b) = (&PROFILES[from], &PROFILES[to]);
+    a.sys_hz != b.sys_hz || a.layout != b.layout
 }
 
 // ---- Persistence across the reboot ------------------------------------------

@@ -44,6 +44,9 @@ public:
     bool set_mode(Modes mode);
     const char* get_adapter();
     const char* get_monitor();
+    short get_mode() {
+        return vc_.mode;
+    }
 
     void generate_colorbars();
     void generate_box();

@@ -1,33 +1,41 @@
 # Introduction
 
-This is a converter for RGBI TTL video formats into DVI-D.  It uses an RP2350's PIO and HSTX to effiecently convert RGBI TTL signals into DVI compatible signal over and HDMI connector. It works with most HDMI monitors and TV's.
+This is a converter for RGBI TTL video formats into DVI-D.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into DVI compatible signal over and HDMI connector. It works with most HDMI monitors and TV's.
 
-I started this project with the intention of creating a lower cost board that would target subset of vintage video outputs.  While there are already a few great tools out there that support a broad variety of video outputs (RGBIToHDMI), I was looking to create somthing a bit simplier that would satisfy a large segment of the community for retro gaming systems.
+I started this project with the intention of creating a lower cost board that would target subset of vintage video outputs.  While there are already a few great tools out there that support a broad variety of video outputs (RGBIToHDMI), I was looking to create something a bit simpler that would satisfy a large segment of the community for retro gaming systems.
 
 Currently supported modes are shown in the following table.
 
-| System | Mode | Resolution | Colors | Notes |
+| Mode | BIOS Mode # | Resolution | Colors | Notes |
 |---|---|---|---|---|
-| Tandy 1000 (Video I) | Text 40x25 | 320x200 | 16 | 8x8 character cell |
-| Tandy 1000 (Video I) | Text 80x25 | 640x200 | 16 | |
-| Tandy 1000 (Video I) | Graphics | 160x200 | 16 | |
-| Tandy 1000 (Video I) | Graphics (CGA-compatible) | 320x200 | 4 | |
-| Tandy 1000 (Video I) | Graphics | 320x200 | 16 | |
-| Tandy 1000 (Video I) | Graphics (CGA-compatible) | 640x200 | 2 | |
-| Tandy 1000 (Video I) | Graphics | 640x200 | 4 | |
-| Tandy 1000 (Video II) | Graphics | 640x200 | 16 | Video II only (e.g. 1000 RL) |
-| IBM CGA | Text 40x25 / 80x25 | 320x200 / 640x200 | 16 | Phase 2 |
-| IBM CGA | Graphics | 320x200 | 4 | Phase 2 |
-| IBM CGA | Graphics | 640x200 | 2 | Phase 2 |
-| IBM PCjr | Graphics | 160x200, 320x200, 640x200 | 16 / 16 / 4 | Phase 2 |
-| Plantronics ColorPlus | Graphics | 320x200, 640x200 | 16 / 4 | Phase 2 |
-| Commodore 128 | 80-column (VDC) | 640x200 | 16 (RGBI) | Phase 2 |
+| Text 40x25  | 0h | | 2 | 8x8 character cell |
+| Text 40x25  | 1h | | 16 | 8x8 character cell |
+| Text 80x25 | 2h || 2| 8x8 character cell|
+| Text 80x25  | 3h |  | 16 | 8x8 character cell|
+| Text 80x25| 7h|| Mono| 9x14 character cell|
+| PCjr CGA| 8h | 160x200 | 16 | |
+| CGA| 4h | 320x200 | 4 | |
+| CGA| 5h| 320x200| 2||
+| PCjr/Tandy - CGA | 9h | 320x200 | 16 | 1000/1000A/1000SX/1000TX|
+| CGA | 6h | 640x200 | 2 | |
+| PCjr/Tandy 1000 - CGA | * | 640x200 | 4 | |
+| Tandy 1000 (II) | * | 640x200 | 16 | 1000 RL/RLX/SL/TL |
+| EGA| Dh| 320x200| 16||
+| EGA  | Eh  | 640 x 200 | 16 | |
+| EGA HI-Res| Fh| 640 x 350| 2 ||
+| EGA Hi-Res| 10h| 640 x 350| 16||
+| Plantronics ColorPlus |  | 320x200, 640x200 | 16 / 4 |  |
+| Commodore 128 | ** | 640x200 | 16 (RGBI) |  |
 
-Only TTL outputs are currently supported, there are no plans for composite outputs.  I may support EGA if I respin the board.
+
+* These modes do not have BIOS int 10h, they are used by writing directly to video memory.
+** Untested I don't own a Commodore.
+
+Only TTL outputs are currently supported, there are no plans for composite outputs.
+
+![PCB Assembly](docs/images/pcbv2.jpg)
 
 ![Screen](docs/images/screen.jpg)
-
-![PCB Assembly](docs/images/pcbassembly_connected.jpg)
 
 ![PCB Assembly](docs/images/connection.jpg)
 
@@ -37,6 +45,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 ## Features
 
 - **Direct DVI style output**: HSTX drives DVI straight from the RP2350 on a purpose-built board, with no external encoder or Pico carrier.  Video Only!!
+- **640x480p @ 60Hz output**:  Should work with almost almost DVI/HDMI monitors.
 - **Tandy 1000 support**: Video I (SX/TX) and Video II (RL) graphics and text modes.
 - **Multi-system profiles**: CGA, PCjr, Plantronics ColorPlus and Commodore 128 80-column.
 - **On-screen menu**: navigated with a 5-way switch on the board, which stays reachable from outside the case.
@@ -50,11 +59,19 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 ## Hardware
 
 - Bare RP2350A
-- USB-C connector, HDMI-A connector, header for a short cable to the source machine
+- USB-C connector, HDMI-A styke connector, header for a short cable to the source machine
 - Optional fuse footprint on HDMI +5V
 - 3D-printed enclosure with screws into printed bosses
 
 
-##Status
+## Status
 
-Currently the rev 1.0 is completed and I have a limited set of PCB on hand.  The firmware is complete for the listed features.  Whether this moves forward and become available to people, would depend on the interest shown.
+v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors.
+
+## Availablity 
+
+I could make PCB's available if there is enough interest, this would require assembly and this board isn't really 
+practical for hand soldering even with a hot air rework station unless your a pro.  Selling complete boards is a bit more
+of an issue as it would require FCC 15b certification, to sell legally.  That can be a bit expensive process.  If there
+was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
+

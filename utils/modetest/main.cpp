@@ -44,7 +44,8 @@ int main(int argc, char** argv) {
     ModeTest mode_test;
     if(info) {
         if((mode_test.get_adapter() != NULL) && (mode_test.get_monitor() != NULL)) {
-            printf("display = %s, monitor = %s\n", mode_test.get_adapter(), mode_test.get_monitor());
+            printf("display = %s, monitor = %s, mode = %d\n", mode_test.get_adapter(), mode_test.get_monitor(), mode_test.get_mode());
+
             getch();
         } else {
             printf("could not get adapter and monitor info!  <press any key>\n");

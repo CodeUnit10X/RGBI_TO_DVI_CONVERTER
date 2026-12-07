@@ -5,8 +5,8 @@ use embassy_time::Timer;
 use static_cell::ConstStaticCell;
 use crate::board::RECORD_COUNT;
 use crate::calibrate::{self, wait_frame, Snapshot, SNAP_WORDS};
-use crate::capture::{Command, Params, CMD, FRAMES};
-use crate::{hdmi, profile, save};
+use crate::capture::{self, Command, Params, CMD, FRAMES};
+use crate::{clock, hdmi, profile, save, sync};
 use crate::save::{Record, RecordStore};
 
 pub struct Actions {
@@ -93,6 +93,33 @@ impl Actions {
     pub async fn calibrate(&mut self) -> calibrate::Report {
         let default_hdelay = profile::active().params().hdelay;
         calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await
+    }
+
+    /// Make `idx` the active profile when it is in another clock family (or
+    /// layout) than the active one, without a reboot: hold core 1 on black,
+    /// halt the capture, move clk_sys, reset the frame store for the new
+    /// layout, release core 1. The capture stays halted: the caller applies
+    /// its params and restarts it. False if any step failed; the caller
+    /// should then reboot into `idx`.
+    pub async fn change_family(&mut self, idx: usize) -> bool {
+        if !hdmi::hold().await {
+            hdmi::release();
+            return false;
+        }
+        let halted = capture::halt(200).await;
+        let ok = halted && {
+            profile::set_active(idx);
+            clock::set_sys(&profile::PROFILES[idx])
+        };
+        if halted {
+            // Even if clk_sys failed: core 1 must never index the old
+            // layout's buffers with the new one's sizes.
+            FRAMES.reset();
+            hdmi::apply_profile();
+            sync::disturb();
+        }
+        hdmi::release();
+        ok
     }
 
     /// Live profile switch (clock and palette unchanged).

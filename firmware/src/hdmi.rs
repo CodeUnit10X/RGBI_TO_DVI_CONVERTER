@@ -93,6 +93,35 @@ pub static GENLOCK: AtomicBool = AtomicBool::new(true);
 /// until FLASH_PAUSE drops and rebuilds the output.
 pub static FLASH_PAUSE: AtomicBool = AtomicBool::new(false);
 pub static FLASH_PAUSED: AtomicBool = AtomicBool::new(false);
+/// Live profile family switch (actions.rs): core 0 raises HOLD and waits
+/// for HELD. Core 1 then, from its next frame start, shows black on nominal
+/// timing and leaves the frame store and the capture DMA alone, so core 0
+/// can change clk_sys, the profile and the frame store's layout. When HOLD
+/// drops, core 1 takes up the active profile's layout (LUTs and genlock
+/// tuning) at its next frame start. Unlike FLASH_PAUSE it never stops
+/// feeding the HSTX, so the monitor keeps sync.
+static HOLD: AtomicBool = AtomicBool::new(false);
+static HELD: AtomicBool = AtomicBool::new(false);
+
+/// Raise HOLD and wait (up to 100 ms, about 6 output frames) for core 1 to
+/// take it. False if it didn't: call `release` and don't touch the frame
+/// store.
+pub async fn hold() -> bool {
+    HOLD.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    while !HELD.load(Ordering::SeqCst) {
+        if Instant::now() - t0 > embassy_time::Duration::from_millis(100) {
+            return false;
+        }
+        embassy_time::Timer::after_millis(1).await;
+    }
+    true
+}
+
+/// Let core 1 resume with the active profile's layout.
+pub fn release() {
+    HOLD.store(false, Ordering::SeqCst);
+}
 /// One source frame in capture words, for the active profile.
 pub static PERIOD_WORDS: AtomicI32 = AtomicI32::new(262 * WORDS_PER_LINE as i32);
 
@@ -106,6 +135,10 @@ pub fn apply_profile() {
 
 /// Output frames without a new captured frame before blanking (~170 ms).
 const STALE_LIMIT: u32 = 10;
+/// Output frames after a hold (live family switch) during which a missing
+/// frame doesn't raise NO_SIGNAL: the capture restarts after the release,
+/// and NO_SIGNAL going 1 then 0 would start ui.rs's auto-calibration.
+const SWITCH_GRACE: u32 = 30;
 
 // ---- Output watchdog ----------------------------------------------------------
 
@@ -435,15 +468,32 @@ fn init_ega_luts() {
 }
 
 /// Which pixel format `output_loop` is converting, and its ready-made
-/// LUTs. Palette/format can't change without a reboot (EGA always needs a
-/// different clk_sys), so `run()` builds the right one once and this stays
-/// fixed for the process's lifetime.
+/// LUTs. `run()` builds every format's LUTs once (the palette can't change
+/// without a reboot); `output_loop` picks the active layout's at start-up
+/// and after each hold (live family switch).
 enum PixelLut<'a> {
     Rgbi4(&'a [u32; 256]),
     /// (single-pixel LUT, two-pixel LUT) - see `build_ega_lut1/2` - plus
     /// the RGBI4 LUT, for the OSD box (stored in RGBI4 nibbles, see
     /// `overlay_ega6`).
     Ega6(&'a [u32; 64], &'a [u32; 4096], &'a [u32; 256]),
+}
+
+fn pixel_lut(format: crate::capture::SampleFormat, rgbi4: &[u32; 256]) -> PixelLut<'_> {
+    match format {
+        crate::capture::SampleFormat::Rgbi4 => PixelLut::Rgbi4(rgbi4),
+        // Built by `run()` on every board that has an EGA profile.
+        crate::capture::SampleFormat::Ega6 => unsafe {
+            PixelLut::Ega6(&*EGA_LUTS.lut1.get(), &*EGA_LUTS.lut2.get(), rgbi4)
+        },
+    }
+}
+
+fn tuning(lut: &PixelLut) -> Tuning {
+    match lut {
+        PixelLut::Ega6(..) => EGA_TUNING,
+        PixelLut::Rgbi4(_) => RGBI4_TUNING,
+    }
 }
 
 // ---- Line buffers -----------------------------------------------------------
@@ -915,13 +965,11 @@ pub fn run() -> ! {
     init_pins();
     STAGE.store(4, Ordering::Relaxed);
     let rgbi4_lut = build_lut(profile::active().palette);
-    let lut = match profile::active().layout.format {
-        crate::capture::SampleFormat::Rgbi4 => PixelLut::Rgbi4(&rgbi4_lut),
-        crate::capture::SampleFormat::Ega6 => {
-            init_ega_luts();
-            unsafe { PixelLut::Ega6(&*EGA_LUTS.lut1.get(), &*EGA_LUTS.lut2.get(), &rgbi4_lut) }
-        }
-    };
+    // Every format's LUTs up front, so a live switch to EGA 350 only has
+    // to pick them (building lut2 takes far longer than an output line).
+    if crate::board::HAS_EGA {
+        init_ega_luts();
+    }
     init_linebufs();
     init_blank_active_line();
 
@@ -941,7 +989,7 @@ pub fn run() -> ! {
 
     STAGE.store(5, Ordering::Relaxed);
 
-    output_loop(lut)
+    output_loop(&rgbi4_lut)
 }
 
 #[derive(Clone, Copy)]
@@ -966,7 +1014,8 @@ fn fine_step(total: i32, n: u32, i: u32) -> i32 {
 /// The real-time part. Placed in RAM so it never waits on the flash cache.
 #[inline(never)]
 #[link_section = ".data.hdmi_loop"]
-fn output_loop(lut: PixelLut) -> ! {
+fn output_loop(rgbi4: &[u32; 256]) -> ! {
+    let mut lut = pixel_lut(profile::active().layout.format, rgbi4);
     let mut phase = Phase::Sync(0);
     let mut ch = CH_PING;
     let mut pending: Option<Pending> = None;
@@ -977,12 +1026,11 @@ fn output_loop(lut: PixelLut) -> ! {
     let mut last_no: u32 = 0;
     let mut stale: u32 = STALE_LIMIT;
 
-    // Genlock numbers for this layout (fixed until the next reboot, as is
-    // `lut`: a layout change always reboots).
-    let t = match &lut {
-        PixelLut::Ega6(..) => EGA_TUNING,
-        PixelLut::Rgbi4(_) => RGBI4_TUNING,
-    };
+    // Genlock numbers for this layout (changed with `lut` after a hold).
+    let mut t = tuning(&lut);
+    // In a hold (see HOLD), and frames left of the grace after one.
+    let mut held = false;
+    let mut grace: u32 = 0;
 
     // Genlock state.
     let mut bp_lines: u32 = t.bp_nominal;
@@ -1170,160 +1218,200 @@ fn output_loop(lut: PixelLut) -> ! {
                 bad_frames = 0;
             }
 
-            let hold_ok = profile::active().layout.hold_ok;
-            // A layout that can't hold a frame (EGA 350-line) is only safe
-            // genlocked (see EGA_TUNING), so it ignores the Low latency
-            // setting - a saved slot may well have it off.
-            let genlock = GENLOCK.load(Ordering::Relaxed) || !hold_ok;
-            let period_words = PERIOD_WORDS.load(Ordering::Relaxed);
-            // Newest complete EGA frame (buffer index), see below.
-            let mut newest_buf: Option<usize> = None;
-
-            // Newest complete frame (fallback, and the source when unlocked
-            // and the layout can afford to hold one - see Source::Frame
-            // below). A layout that can't (EGA 350-line, 2 buffers) must
-            // never call `acquire`: holding a buffer for a whole output
-            // period is exactly what starves the capture side at 2 buffers
-            // (see Layout::hold_ok). It uses the held-free `newest` instead.
-            let signal = if hold_ok {
-                match FRAMES.acquire(CONSUMER_HDMI) {
-                    Some((f, n)) if n != last_no => {
-                        last_no = n;
-                        stale = 0;
-                        fallback = Some(f.as_ptr());
-                    }
-                    _ => {
-                        stale = stale.saturating_add(1);
-                        if stale >= STALE_LIMIT {
-                            fallback = None;
-                        }
-                    }
+            if HOLD.load(Ordering::SeqCst) {
+                // Live family switch: black on nominal timing, hands off
+                // the frame store and the capture DMA until released.
+                held = true;
+                source = Source::Black;
+                fallback = None;
+                stale = STALE_LIMIT;
+                bp_lines = t.bp_nominal;
+                fine = 0;
+                integ = 0;
+                lock_count = 0;
+                coarse_count = 0;
+                slew_run = 0;
+                giveup = 0;
+                LOCKED.store(0, Ordering::Relaxed);
+                ADJUST.store(0, Ordering::Relaxed);
+                if let Some(p) = pending.as_mut() {
+                    p.finish(&lut);
                 }
-                fallback.is_some()
+                pending = Some(Pending::new(Source::Black, None, 0, &lut));
+                HELD.store(true, Ordering::SeqCst);
             } else {
-                match FRAMES.newest() {
-                    Some((b, n)) => {
-                        if n != last_no {
+                if held {
+                    // Released: take up the (possibly new) active layout.
+                    held = false;
+                    if let Some(p) = pending.as_mut() {
+                        p.finish(&lut);
+                    }
+                    pending = None;
+                    lut = pixel_lut(profile::active().layout.format, rgbi4);
+                    t = tuning(&lut);
+                    live_hold = LIVE_HOLD_FRAMES;
+                    grace = SWITCH_GRACE;
+                    HELD.store(false, Ordering::SeqCst);
+                }
+                let hold_ok = profile::active().layout.hold_ok;
+                // A layout that can't hold a frame (EGA 350-line) is only safe
+                // genlocked (see EGA_TUNING), so it ignores the Low latency
+                // setting - a saved slot may well have it off.
+                let genlock = GENLOCK.load(Ordering::Relaxed) || !hold_ok;
+                let period_words = PERIOD_WORDS.load(Ordering::Relaxed);
+                // Newest complete EGA frame (buffer index), see below.
+                let mut newest_buf: Option<usize> = None;
+
+                // Newest complete frame (fallback, and the source when unlocked
+                // and the layout can afford to hold one - see Source::Frame
+                // below). A layout that can't (EGA 350-line, 2 buffers) must
+                // never call `acquire`: holding a buffer for a whole output
+                // period is exactly what starves the capture side at 2 buffers
+                // (see Layout::hold_ok). It uses the held-free `newest` instead.
+                let signal = if hold_ok {
+                    match FRAMES.acquire(CONSUMER_HDMI) {
+                        Some((f, n)) if n != last_no => {
                             last_no = n;
                             stale = 0;
-                        } else {
-                            stale = stale.saturating_add(1);
+                            fallback = Some(f.as_ptr());
                         }
-                        newest_buf = Some(b);
+                        _ => {
+                            stale = stale.saturating_add(1);
+                            if stale >= STALE_LIMIT {
+                                fallback = None;
+                            }
+                        }
                     }
-                    None => stale = stale.saturating_add(1),
-                }
-                fallback = None; // Pending's underrun fill: never needed here
-                newest_buf.is_some() && stale < STALE_LIMIT
-            };
-
-            // Phase error: where is the capture relative to the target?
-            let pos = capture_write_pos();
-            let e_words = match pos {
-                Some((_, w)) => {
-                    let mut e = w - t.target_words;
-                    if e > period_words / 2 {
-                        e -= period_words; // capture near its end: output is early
+                    fallback.is_some()
+                } else {
+                    match FRAMES.newest() {
+                        Some((b, n)) => {
+                            if n != last_no {
+                                last_no = n;
+                                stale = 0;
+                            } else {
+                                stale = stale.saturating_add(1);
+                            }
+                            newest_buf = Some(b);
+                        }
+                        None => stale = stale.saturating_add(1),
                     }
-                    e
-                }
-                None => t.gap_err_words,
-            };
+                    fallback = None; // Pending's underrun fill: never needed here
+                    newest_buf.is_some() && stale < STALE_LIMIT
+                };
 
-            // Corrections for the next frame's back porch.
-            if !signal {
-                bp_lines = t.bp_nominal;
-                fine = (-integ).clamp(-FINE_MAX, FINE_MAX); // hold learned rate
-                lock_count = 0;
-                coarse_count = 0;
-                slew_run = 0;
-                giveup = 0;
-                ADJUST.store(fine, Ordering::Relaxed);
-            } else if !genlock {
-                // Free-running output: fixed timing, show the newest frame.
-                bp_lines = t.bp_nominal;
-                fine = 0;
-                integ = 0;
-                lock_count = 0;
-                coarse_count = 0;
-                slew_run = 0;
-                giveup = 0;
-                ADJUST.store(0, Ordering::Relaxed);
-            } else if giveup > 0 {
-                // Source out of reach: fixed timing, complete frames.
-                giveup -= 1;
-                bp_lines = t.bp_nominal;
-                fine = 0;
-                integ = 0;
-                lock_count = 0;
-                coarse_count = 0;
-                slew_run = 0;
-                ADJUST.store(9999, Ordering::Relaxed);
-            } else if e_words.abs() > t.coarse_words {
-                coarse_count = coarse_count.saturating_add(1);
-                lock_count = 0;
-                fine = 0;
-                if coarse_count >= COARSE_PERSIST {
-                    slew_run += 1;
-                    if slew_run > GIVEUP_SLEW_FRAMES {
-                        giveup = GIVEUP_HOLD;
+                // Phase error: where is the capture relative to the target?
+                let pos = capture_write_pos();
+                let e_words = match pos {
+                    Some((_, w)) => {
+                        let mut e = w - t.target_words;
+                        if e > period_words / 2 {
+                            e -= period_words; // capture near its end: output is early
+                        }
+                        e
+                    }
+                    None => t.gap_err_words,
+                };
+
+                // Corrections for the next frame's back porch.
+                if !signal {
+                    bp_lines = t.bp_nominal;
+                    fine = (-integ).clamp(-FINE_MAX, FINE_MAX); // hold learned rate
+                    lock_count = 0;
+                    coarse_count = 0;
+                    slew_run = 0;
+                    giveup = 0;
+                    ADJUST.store(fine, Ordering::Relaxed);
+                } else if !genlock {
+                    // Free-running output: fixed timing, show the newest frame.
+                    bp_lines = t.bp_nominal;
+                    fine = 0;
+                    integ = 0;
+                    lock_count = 0;
+                    coarse_count = 0;
+                    slew_run = 0;
+                    giveup = 0;
+                    ADJUST.store(0, Ordering::Relaxed);
+                } else if giveup > 0 {
+                    // Source out of reach: fixed timing, complete frames.
+                    giveup -= 1;
+                    bp_lines = t.bp_nominal;
+                    fine = 0;
+                    integ = 0;
+                    lock_count = 0;
+                    coarse_count = 0;
+                    slew_run = 0;
+                    ADJUST.store(9999, Ordering::Relaxed);
+                } else if e_words.abs() > t.coarse_words {
+                    coarse_count = coarse_count.saturating_add(1);
+                    lock_count = 0;
+                    fine = 0;
+                    if coarse_count >= COARSE_PERSIST {
+                        slew_run += 1;
+                        if slew_run > GIVEUP_SLEW_FRAMES {
+                            giveup = GIVEUP_HOLD;
+                            slew_run = 0;
+                        }
+                        let lines =
+                            (-(e_words * t.px_per_word) / H_TOTAL).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
+                        bp_lines = (t.bp_nominal as i32 + lines) as u32;
+                        ADJUST.store(lines * 1000, Ordering::Relaxed);
+                    } else {
+                        // Probably a one-off jump in the source: hold the timing.
+                        bp_lines = t.bp_nominal;
+                        ADJUST.store(0, Ordering::Relaxed);
+                    }
+                } else {
+                    coarse_count = 0;
+                    let e_px = e_words * t.px_per_word;
+                    integ = (integ + e_px / 32).clamp(-FINE_MAX, FINE_MAX);
+                    fine = (-(e_px / 4) - integ).clamp(-FINE_MAX, FINE_MAX);
+                    bp_lines = t.bp_nominal;
+                    lock_count = if e_words.abs() <= t.lock_words {
+                        (lock_count + 1).min(LOCK_FRAMES)
+                    } else {
+                        0
+                    };
+                    if lock_count >= LOCK_FRAMES {
                         slew_run = 0;
                     }
-                    let lines =
-                        (-(e_words * t.px_per_word) / H_TOTAL).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
-                    bp_lines = (t.bp_nominal as i32 + lines) as u32;
-                    ADJUST.store(lines * 1000, Ordering::Relaxed);
-                } else {
-                    // Probably a one-off jump in the source: hold the timing.
-                    bp_lines = t.bp_nominal;
-                    ADJUST.store(0, Ordering::Relaxed);
+                    ADJUST.store(fine, Ordering::Relaxed);
                 }
-            } else {
-                coarse_count = 0;
-                let e_px = e_words * t.px_per_word;
-                integ = (integ + e_px / 32).clamp(-FINE_MAX, FINE_MAX);
-                fine = (-(e_px / 4) - integ).clamp(-FINE_MAX, FINE_MAX);
-                bp_lines = t.bp_nominal;
-                lock_count = if e_words.abs() <= t.lock_words {
-                    (lock_count + 1).min(LOCK_FRAMES)
+
+                // Source for this frame: live when locked, else last complete -
+                // except a layout without hold_ok, which never reads Live: it
+                // reads the newest complete frame, unheld, which the genlock
+                // phase keeps clear of the capture (see EGA_TUNING). Until lock
+                // is reached that can tear for a few seconds; nothing worse.
+                live_hold = live_hold.saturating_sub(1);
+                let locked = genlock && signal && lock_count >= LOCK_FRAMES && live_hold == 0;
+                source = if !hold_ok {
+                    match (signal, newest_buf) {
+                        (true, Some(b)) => Source::Frame(FRAMES.buffer_ptr(b)),
+                        _ => Source::Black,
+                    }
                 } else {
-                    0
+                    match (fallback, locked, pos) {
+                        (None, _, _) => Source::Black,
+                        (Some(_), true, Some((b, _))) => Source::Live(b),
+                        (Some(f), _, _) => Source::Frame(f),
+                    }
                 };
-                if lock_count >= LOCK_FRAMES {
-                    slew_run = 0;
+
+                PHASE_ERR.store(e_words, Ordering::Relaxed);
+                let shown_locked = matches!(source, Source::Live(_)) || (!hold_ok && locked);
+                LOCKED.store(shown_locked as u32, Ordering::Relaxed);
+                // Just after a hold, only a frame arriving counts.
+                if signal || grace == 0 {
+                    NO_SIGNAL.store(!signal as u32, Ordering::Relaxed);
                 }
-                ADJUST.store(fine, Ordering::Relaxed);
+                grace = grace.saturating_sub(1);
+
+                if let Some(p) = pending.as_mut() {
+                    p.finish(&lut);
+                }
+                pending = Some(Pending::new(source, fallback, 0, &lut));
             }
-
-            // Source for this frame: live when locked, else last complete -
-            // except a layout without hold_ok, which never reads Live: it
-            // reads the newest complete frame, unheld, which the genlock
-            // phase keeps clear of the capture (see EGA_TUNING). Until lock
-            // is reached that can tear for a few seconds; nothing worse.
-            live_hold = live_hold.saturating_sub(1);
-            let locked = genlock && signal && lock_count >= LOCK_FRAMES && live_hold == 0;
-            source = if !hold_ok {
-                match (signal, newest_buf) {
-                    (true, Some(b)) => Source::Frame(FRAMES.buffer_ptr(b)),
-                    _ => Source::Black,
-                }
-            } else {
-                match (fallback, locked, pos) {
-                    (None, _, _) => Source::Black,
-                    (Some(_), true, Some((b, _))) => Source::Live(b),
-                    (Some(f), _, _) => Source::Frame(f),
-                }
-            };
-
-            PHASE_ERR.store(e_words, Ordering::Relaxed);
-            let shown_locked = matches!(source, Source::Live(_)) || (!hold_ok && locked);
-            LOCKED.store(shown_locked as u32, Ordering::Relaxed);
-            NO_SIGNAL.store(!signal as u32, Ordering::Relaxed);
-
-            if let Some(p) = pending.as_mut() {
-                p.finish(&lut);
-            }
-            pending = Some(Pending::new(source, fallback, 0, &lut));
 
             if recover {
                 // The DMA chain is out of step: rebuild it and start a fresh

@@ -5,15 +5,30 @@ use crate::menu::{self, Menu};
 use crate::{autodetect, hdmi, profile};
 use crate::capture::{Command, CMD};
 
-async fn switch_system(a: &mut Actions, menu: &mut Menu, idx: usize) {
-    if profile::needs_reboot(profile::active_index(), idx) {
-        menu.render(&a.params);
-        Timer::after_millis(400).await;
-        a.reboot_into(idx, None);
+/// Get ready to make `idx` active: a live family switch if it needs one,
+/// else nothing. Reboots into `idx` (with `slot`, and the banner if
+/// `announce`) if a reboot is required or the live switch fails.
+async fn prepare_switch(a: &mut Actions, menu: &mut Menu, idx: usize, slot: Option<usize>, announce: bool) {
+    let from = profile::active_index();
+    let live_ok = !profile::needs_reboot(from, idx)
+        && (!profile::family_change(from, idx) || a.change_family(idx).await);
+    if live_ok {
+        return;
     }
+    if announce {
+        a.reboot_announced(idx, slot);
+    }
+    menu.say("Rebooting...");
+    menu.render(&a.params);
+    Timer::after_millis(400).await;
+    a.reboot_into(idx, slot);
+}
+
+async fn switch_system(a: &mut Actions, menu: &mut Menu, idx: usize) {
+    prepare_switch(a, menu, idx, None, false).await;
     a.switch_live(idx);
     menu.set_system(idx, a.params);
-    a.restart().await;
+    a.redetect().await; // another profile may mean other sync polarity
 }
 
 async fn load_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
@@ -23,16 +38,11 @@ async fn load_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     };
     let idx = rec.profile_id as usize;
     a.remember_slot(i).await;
-    if profile::needs_reboot(profile::active_index(), idx) {
-        // The reboot carries auto-detect's setting: take the slot's.
-        autodetect::ENABLED.store(rec.auto_detect, Ordering::Relaxed);
-        menu.say("Rebooting...");
-        menu.render(&a.params);
-        Timer::after_millis(400).await;
-        a.reboot_into(idx, Some(i));
-    }
+    // A reboot carries auto-detect's setting: take the slot's.
+    autodetect::ENABLED.store(rec.auto_detect, Ordering::Relaxed);
+    prepare_switch(a, menu, idx, Some(i), false).await;
     a.load_live(&rec);
-    a.restart().await;
+    a.redetect().await; // another profile may mean other sync polarity
     menu.set_system(idx, profile::PROFILES[idx].params());
     menu.say("Slot loaded");
 }
@@ -45,8 +55,9 @@ async fn save_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     menu.say(if ok { "Saved" } else { "Save failed" });
 }
 
-/// Switch where auto-detect says, then say so in a banner. Across clock
-/// families this reboots, and the next boot shows the banner.
+/// Switch where auto-detect says, then say so in a banner. Live across
+/// clock families too; only a fallback reboot shows the banner on the next
+/// boot instead.
 async fn auto_switch(a: &mut Actions, menu: &mut Menu, t: autodetect::Target) {
     let rec = t.slot.and_then(|i| a.record(i));
     if let Some(i) = t.slot {
@@ -54,16 +65,15 @@ async fn auto_switch(a: &mut Actions, menu: &mut Menu, t: autodetect::Target) {
             a.remember_slot(i).await; // power-up starts here next time
         }
     }
-    if profile::needs_reboot(profile::active_index(), t.profile) {
-        a.reboot_announced(t.profile, t.slot.filter(|_| rec.is_some()));
-    }
+    prepare_switch(a, menu, t.profile, t.slot.filter(|_| rec.is_some()), true).await;
     match &rec {
         Some(r) => a.load_live(r),
         None => a.switch_live(t.profile),
     }
     // A slot saved with auto-detect off mustn't turn it off by being picked.
     autodetect::ENABLED.store(true, Ordering::Relaxed);
-    a.restart().await;
+    // EGA 350 and 200 differ in VSYNC polarity; the reboot used to find it.
+    a.redetect().await;
     menu.set_system(t.profile, a.params);
     run_calibration(a, menu).await;
     menu.banner(t.profile);

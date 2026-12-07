@@ -19,6 +19,7 @@ mod ui;
 mod save;
 mod sync;
 mod autodetect;
+mod clock;
 
 use core::sync::atomic::Ordering;
 use capture::*;
@@ -27,7 +28,7 @@ use embassy_rp::bind_interrupts;
 #[cfg(feature = "rev2")]
 use embassy_rp::i2c;
 use embassy_rp::block::ImageDef;
-use embassy_rp::clocks::{ClockConfig, PllConfig};
+use embassy_rp::clocks::{ClockConfig, PeriClkSrc, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
 use embassy_rp::peripherals::{DMA_CH0, PIO0, PIO1};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
@@ -57,7 +58,8 @@ static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::n
 /// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
 /// 157.5 MHz (Tandy/CGA/PCjr/EGA 200), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
 /// which needs refdiv 2; see profile.rs). The profile is chosen before this
-/// runs, from the value the last reboot left in watchdog scratch.
+/// runs, from the value the last reboot left in watchdog scratch; clock.rs
+/// changes clk_sys live after that.
 fn clock_config() -> ClockConfig {
     let pr = profile::active();
     let mut c = ClockConfig::crystal(12_000_000);
@@ -77,6 +79,9 @@ fn clock_config() -> ClockConfig {
     }
     c.usb_clk = None; // USB and ADC are unused; PLL_USB now drives HSTX
     c.adc_clk = None;
+    // clk_peri (the EEPROM's I2C) from PLL_USB, the same 126 MHz for every
+    // profile, so it doesn't change when clock.rs moves clk_sys.
+    c.peri_clk_src = Some(PeriClkSrc::PllUsb);
     c
 }
 
@@ -88,6 +93,7 @@ async fn main(spawner: Spawner) {
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
 
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
+    clock::init();
 
     //The storage backing for our Records
     let mut store = board::open_store!(p, Irqs);
@@ -104,8 +110,12 @@ async fn main(spawner: Spawner) {
     autodetect::ANNOUNCE.store(announce, Ordering::Relaxed);
 
     // Power-up only: the clock came up as profile 0's. If the saved profile
-    // needs the other family, reboot with a request so the next boot is correct.
-    if boot_req.is_none() && profile::needs_reboot(0, idx) {
+    // is in another family, move clk_sys now (nothing runs from it yet);
+    // reboot with a request only if that fails or the profile needs more
+    // than clk_sys changed.
+    if boot_req.is_none()
+        && (profile::needs_reboot(0, idx) || !clock::set_sys(&profile::PROFILES[idx]))
+    {
         profile::reboot_into(&mut wd, idx, slot);
     }
 

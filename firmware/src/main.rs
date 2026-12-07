@@ -40,6 +40,22 @@ use crate::actions::Actions;
 use crate::save::Record;
 use crate::ui::ui_task;
 
+/// Firmware version, from `git describe` at build time (see build.rs).
+pub const FW_VERSION: &str = env!("FW_VERSION");
+/// The full `git describe` (tag, commits since, hash, dirty), kept in the
+/// image so a binary can be traced to its commit.
+#[used]
+static FW_DESCRIBE: [u8; env!("FW_DESCRIBE").len()] = {
+    let s = env!("FW_DESCRIBE").as_bytes();
+    let mut a = [0u8; env!("FW_DESCRIBE").len()];
+    let mut i = 0;
+    while i < s.len() {
+        a[i] = s[i];
+        i += 1;
+    }
+    a
+};
+
 #[link_section = ".start_block"]
 #[used]
 pub static IMAGE_DEF: ImageDef = ImageDef::secure_exe();

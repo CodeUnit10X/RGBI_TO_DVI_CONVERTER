@@ -367,7 +367,8 @@ impl Menu {
         let mut title: String<24> = String::new();
         let _ = match self.page {
             Page::Main => title.push_str("SYSTEM SETUP").map_err(|_| core::fmt::Error),
-            Page::Info => write!(title, "INFO  {} v{}", crate::board::NAME, env!("CARGO_PKG_VERSION")),
+            // FW_VERSION: short `git describe` (build.rs), e.g. v2.0.0+3*.
+            Page::Info => write!(title, "INFO {} {}", crate::board::NAME, crate::FW_VERSION),
         };
         overlay::text(3, 0, &title, TITLE_FG, TITLE_BG);
 

@@ -1,2 +1,69 @@
 # rgbi_to_dvi
-firmware for converting several rgbi TTL video formats into DVI
+
+Firmware for the tandy2hdmi board (RP2350): converts TTL RGBI video
+(Tandy 1000, CGA/PCjr, C128 80-column) and EGA to a 640x480 DVI/HDMI
+signal. Every source pixel is captured and shown; 200-line modes are line
+doubled, EGA 350-line is shown 1:1, letterboxed.
+
+## Profiles
+
+| Profile | Sources | clk_sys |
+|---|---|---|
+| TANDY VID I | Tandy 1000/A/EX/HX/SX/TX | 157.5 MHz |
+| TANDY VID II | Tandy 1000 SL/TL/RL | 157.5 MHz |
+| IBM CGA | IBM CGA, Plantronics ColorPlus | 157.5 MHz |
+| EGA 200 | EGA card in 200-line modes | 157.5 MHz |
+| C128 80COL | Commodore 128 VDC | 176 MHz |
+| EGA 350 | EGA card in 350-line modes, 64 colours (rev2 only) | 178.8 MHz |
+
+Switching profiles never reboots: the HDMI clock is the same for every
+profile, and only clk_sys changes (src/clock.rs). With Auto detect on, the
+board picks the profile from the measured line count and line rate.
+
+## Building and flashing
+
+```
+cargo build --release                                      # rev2 board (default)
+cargo build --release --no-default-features --features rev1   # rev1 board
+cargo run --release                                        # flash with picotool (BOOTSEL)
+```
+
+After a rev1 build, build rev2 again last if rev2 is the image you ship.
+
+The version shown on the Info page comes from `git describe` against `v*`
+tags: `v2.0.0` on the tag, `v2.0.0+3` three commits past it, `*` for
+uncommitted changes.
+
+## Using it
+
+The 5-way switch opens the menu: System, H position, V position, Low
+latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit.
+
+- **Calibrate** finds the best sampling point within a dot; it needs a
+  still picture with some detail.
+- **H/V position** move the capture window in whole dots and lines. Info's
+  Edges line checks it: with a screen that has a 1-dot border, both counts
+  equal the line total when no column is lost.
+- **Save/Load** keep up to 5 slots (profile, H/V, Low latency, Auto
+  detect). The last one used comes back at power-up.
+- **Update** reboots into the RP2350's USB bootloader for a new .uf2.
+
+**Factory reset:** hold the centre button while powering up and keep it
+held for 3 seconds. Every slot is cleared and "Settings reset" shows once
+the picture is up.
+
+## Known limitations
+
+- **Horizontal start varies by mode.** The EGA card and the Tandys start the
+  picture at different points in different video modes (up to about 10
+  dots apart), so no single profile default is exact for every mode. Each
+  default sits in the middle of the measured range. For a mode that loses a
+  column, save a slot with its own H position. On an EGA card the
+  CGA-compatible modes 4 and 5 need H −7 against EGA 200's default. Tandy
+  modes 8 and 9 can also move a few dots between mode sets.
+- **EGA 350 can tear while calibrating.** Calibration holds one of EGA
+  350's two frame buffers. Harmless, and the menu is open at the time.
+- **C128 repeats a frame about every 3.6 s.** Its 59.65 Hz is too far from
+  the output's 59.93 Hz to genlock, so the output runs free and shows a
+  frame twice now and then. No tearing.
+- MDA/Hercules and 50 Hz (PAL) sources aren't supported.

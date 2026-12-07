@@ -116,6 +116,13 @@ async fn main(spawner: Spawner) {
 
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
 
+    // Buttons first: holding the centre one at power-up is a factory reset
+    // (save::factory_reset), which must happen before the slot is restored.
+    let buttons = board::buttons!(p);
+    if boot_req.is_none() {
+        save::factory_reset(&mut store, &buttons[4]).await;
+    }
+
     let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
 
     // Auto-detect: a reboot carries the running setting (and whether
@@ -143,7 +150,7 @@ async fn main(spawner: Spawner) {
         hdmi::GENLOCK.store(s.low_latency_en, Ordering::Relaxed);
     }
 
-    spawner.spawn(menu::buttons_task(board::buttons!(p)).unwrap());
+    spawner.spawn(menu::buttons_task(buttons).unwrap());
 
     let Pio { mut common, irq_flags, sm0, sm1, .. } = Pio::new(p.PIO0, Irqs);
 

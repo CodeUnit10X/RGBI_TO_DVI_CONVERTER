@@ -351,8 +351,13 @@ impl Menu {
     pub fn banner(&self, profile: usize) {
         let mut s: String<24> = String::new();
         let _ = write!(s, "Auto: {}", PROFILES[profile].name);
+        Self::notice(&s);
+    }
+
+    /// Any one-line notice in the title row, shown on its own (menu closed).
+    pub fn notice(text: &str) {
         overlay::clear_row(0, TITLE_BG);
-        overlay::text(1, 0, &s, TITLE_FG, TITLE_BG);
+        overlay::text(1, 0, text, TITLE_FG, TITLE_BG);
         overlay::show_banner();
     }
 

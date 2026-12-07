@@ -1,4 +1,6 @@
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
+use embassy_rp::gpio::Input;
+use embassy_time::{Duration, Instant, Timer};
 use crate::capture::Params;
 use crate::{hdmi, profile};
 
@@ -18,6 +20,40 @@ pub type Store = FlashStore;
 // backend (older boards) keeps its own SLT2 page layout.
 #[cfg(feature = "rev2")]
 const MAGIC: u8 = 0xA5;
+
+// ---- Factory reset -------------------------------------------------------------
+
+/// How long the centre button must be held at power-up to clear every
+/// saved slot.
+const RESET_HOLD: Duration = Duration::from_secs(3);
+
+/// Set when this boot cleared the slots, so the UI can say so.
+pub static FACTORY_RESET: AtomicBool = AtomicBool::new(false);
+
+/// Factory reset at power-up: if `press` (the centre button) is held for
+/// RESET_HOLD from boot, clear every slot and the last-used record, then
+/// wait for the button to be let go (so the held press doesn't also open the
+/// menu). Returns whether it cleared. There is no picture yet at this
+/// point; the UI shows "Settings reset" once there is.
+pub async fn factory_reset<S: RecordStore>(store: &mut S, press: &Input<'_>) -> bool {
+    Timer::after_millis(5).await; // let the pull-up settle
+    let t0 = Instant::now();
+    while t0.elapsed() < RESET_HOLD {
+        if press.is_high() {
+            return false;
+        }
+        Timer::after_millis(10).await;
+    }
+    let ok = store.clear().await.is_ok();
+    // Bounded, in case the button is stuck.
+    let t1 = Instant::now();
+    while press.is_low() && t1.elapsed() < Duration::from_secs(10) {
+        Timer::after_millis(10).await;
+    }
+    Timer::after_millis(50).await; // past the release bounce
+    FACTORY_RESET.store(ok, Ordering::Relaxed);
+    ok
+}
 
 pub async fn boot_choice<S: RecordStore>(
     store: &mut S,
@@ -122,6 +158,8 @@ pub trait RecordStore {
     async fn load(&mut self, slot: usize) -> Result<Option<Record>, Self::Error>;
     async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), Self::Error>;
     async fn store_last(&mut self, record_id: usize) -> Result<(), Self::Error>;
+    /// Forget every record and the last-used one (factory reset).
+    async fn clear(&mut self) -> Result<(), Self::Error>;
 }
 
 #[cfg(feature = "rev2")]
@@ -222,14 +260,31 @@ mod eeprom {
 
         async fn store(&mut self, slot: usize, profile: &Record) -> Result<(), ()> {
             if slot >= RECORD_COUNT { return Err(()); }
-            let byte_addr = (slot * PAGE_SIZE as usize) as u16;
+            let mut page = [0u8; PAGE_SIZE as usize];
+            profile.write_to(&mut page);
+            self.write_page((slot * PAGE_SIZE as usize) as u16, &page).await
+        }
+
+        /// Blank (0xFF) pages fail `from_bytes`'s magic check, and a blank
+        /// control record reads as index 0xFFFF, which `restore_last`
+        /// rejects: the same as a new EEPROM.
+        async fn clear(&mut self) -> Result<(), ()> {
+            let blank = [0xFFu8; PAGE_SIZE as usize];
+            for slot in 0..RECORD_COUNT {
+                self.write_page((slot * PAGE_SIZE as usize) as u16, &blank).await?;
+            }
+            self.write_page(EEPROM_BYTES - PAGE_SIZE, &blank).await
+        }
+    }
+
+    impl<T: Instance + 'static> EepromStore<T> {
+        /// Write one whole page at `byte_addr` and wait for the write cycle.
+        async fn write_page(&mut self, byte_addr: u16, data: &[u8; PAGE_SIZE as usize]) -> Result<(), ()> {
             let dev = self.dev_address | (byte_addr >> 8) as u8;
             let word = byte_addr as u8;
-
             let mut frame = [0u8; PAGE_SIZE as usize + 1];
             frame[0] = word;
-            profile.write_to((&mut frame[1..]).try_into().unwrap());
-
+            frame[1..].copy_from_slice(data);
             self.bus.write_async(dev as u16, frame).await.map_err(|_| ())?;
             self.wait_ready(dev, word).await
         }
@@ -397,6 +452,10 @@ mod flash {
     /// Returns false if core 1 did not park within 100 ms (nothing is run then)
     /// or if `f` failed.
     fn with_core1_parked(f: impl FnOnce() -> bool) -> bool {
+        // Core 1 not started yet (factory reset at boot): nothing to park.
+        if hdmi::STAGE.load(Ordering::SeqCst) == 0 {
+            return f();
+        }
         hdmi::FLASH_PAUSE.store(true, Ordering::SeqCst);
         let t0 = Instant::now();
         while !hdmi::FLASH_PAUSED.load(Ordering::SeqCst) {
@@ -498,6 +557,17 @@ mod flash {
                 return Err(());
             }
             self.update(|p| p[O_LAST] = i as u8)
+        }
+
+        /// A new page with every record invalid and no last-used record.
+        async fn clear(&mut self) -> Result<(), ()> {
+            self.update(|p| {
+                p[O_LAST] = 0xFF;
+                for i in 0..RECORD_COUNT {
+                    let o = O_SLOTS + SLOT_LEN * i;
+                    p[o..o + SLOT_LEN].fill(0xFF);
+                }
+            })
         }
     }
 }

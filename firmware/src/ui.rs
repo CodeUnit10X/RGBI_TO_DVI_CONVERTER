@@ -104,6 +104,11 @@ pub async fn ui_task(mut a: Actions) -> ! {
         menu.banner(profile::active_index());
         banner_until = Some(Instant::now() + BANNER);
     }
+    if crate::save::FACTORY_RESET.load(Ordering::Relaxed) {
+        // Longer than a switch banner: the monitor may still be waking up.
+        Menu::notice("Settings reset");
+        banner_until = Some(Instant::now() + Duration::from_secs(5));
+    }
     loop {
         let button = menu::BUTTONS.receive().with_timeout(Duration::from_millis(250)).await.ok();
 

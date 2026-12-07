@@ -1,8 +1,17 @@
-# Introduction
+## 1. Introduction
 
-This is a converter for RGBI TTL video formats into DVI-D.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into DVI compatible signal over and HDMI connector. It works with most HDMI monitors and TV's.
+This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC type computers
+in the mid 80's to early 90's.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into DVI compatible 
+signal over a HDMI connector. It works with most DVI/HDMI monitors and TV's.
 
-I started this project with the intention of creating a lower cost board that would target subset of vintage video outputs.  While there are already a few great tools out there that support a broad variety of video outputs (RGBIToHDMI), I was looking to create something a bit simpler that would satisfy a large segment of the community for retro gaming systems.
+The motivation for this project was to see what I could do with the RP2350A's PIO and HSTX blocks, and create a low
+cost RGBI converter, that would meet the needs of those playing games on vintage PC's.  
+
+While there is a great product out there already RGBIToHDMI that does pretty much everything under the sun, I wanted to
+create something that would check most the boxes and cost approximately $25-$35.  I think(I hope) I've achieved that with this
+design.  I've pretty hit the ceiling with what the HSTX can do, it can't handle 720p and we are close to using all
+available ram on the RP2350A for buffering etc.  So we get most vintage PC graphics modes output at 640x480@60hz.  
+Personally I think that's fine for retro gaming, if you want up scaling etc then RGBIToHDMI is what you need.
 
 Currently supported modes are shown in the following table.
 
@@ -24,7 +33,7 @@ Currently supported modes are shown in the following table.
 | EGA  | Eh  | 640 x 200 | 16 | |
 | EGA HI-Res| Fh| 640 x 350| 2 ||
 | EGA Hi-Res| 10h| 640 x 350| 16||
-| Plantronics ColorPlus | ** | 320x200, 640x200 | 16 / 4 |  |
+| Plantronics ColorPlus | ** | 320x200, 640x200 | 16 / 4 |  <br/>|
 | Commodore 128 | ** | 640x200 | 16 (RGBI) |  |
 
 
@@ -32,6 +41,29 @@ Currently supported modes are shown in the following table.
 ** Untested I don't own a Commodore/Plantronics.
 
 Only TTL outputs are currently supported, there are no plans for composite outputs.
+
+## 2. Features
+
+| Feature | Summary |  
+|---|---|
+| Six source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, EGA 350-line (64 colours, rev2 only) |
+| Exact dot-clock sampling | clk_sys = 11 × source dot clock; one sample per dot, phase adjustable in 1/11-dot steps |
+| Automatic sync polarity | Sync pads are inverted in hardware when the source uses negative sync, so the PIO programs never change |
+| Genlock ("Low latency") | Output frame timing tracks the source; rows are read from the live capture |
+| EGA 350 double-buffered genlock | 527-line output frame (59.70 Hz) locked to the source; the display reads the newest complete buffer |
+| Auto-calibration | Finds the best sampling phase within a dot, and fixes a whole-dot error from 320-wide pixel pairing |
+| Live sync measurement | Lines per frame, line rate and frame rate, measured all the time on a second PIO block |
+| Auto-detect | Switches profile when the measured timing stops fitting the active one |
+| Live profile switching | No reboot, even between clock families; the monitor keeps sync |
+| On-screen menu | 5-way switch; System, H/V position, Low latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit |
+| Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check | `menu.rs` |
+| Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |
+| Factory reset | Hold the center button 3 s at power-up |
+| Firmware update | Menu → Update reboots into the RP2350 USB bootloader (BOOTSEL) |
+| Self-recovering output | A watchdog rebuilds the HSTX/DMA pipeline if it falls out of step |
+
+
+
 
 ![PCB Assembly](docs/images/pcbv2.jpg)
 
@@ -44,19 +76,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 ![3D Printed Enclosure](docs/images/enclosure.jpg)
 
 
-## Features
 
-- **Direct DVI style output**: HSTX drives DVI straight from the RP2350 on a purpose-built board, with no external encoder or Pico carrier.  Video Only!!
-- **640x480p @ 60Hz output**:  Should work with almost almost DVI/HDMI monitors.
-- **Tandy 1000 support**: Video I (SX/TX) and Video II (RL) graphics and text modes.
-- **Multi-system profiles**: CGA, PCjr, Plantronics ColorPlus and Commodore 128 80-column.
-- **On-screen menu**: navigated with a 5-way switch on the board, which stays reachable from outside the case.
-- **5 save slots**: settings are stored per slot, and the last used slot loads at power-up.
-- **Low latency mode**: on by default for minimal delay. Turn it off for games with unusual timing.
-- **No-signal detection**: the console and OSD report when no signal is present, and the menu and HDMI output keep working.
-- **Stable sync lock**: locks cleanly to HSYNC/VSYNC from the source.
-- **Buffered TTL input**: 74LVC245 level buffering from the 5 V RGBI source.
-- **Simple firmware updates**: USB-C with BOOTSEL, with no debug probe needed.
 
 ## Hardware
 
@@ -100,9 +120,7 @@ To enter the Info submenu depress the joystick while that menu item is selected.
 - **Exit** Exit the osd menu
 
 ![OSD1](docs/images/osd1.jpg)
-
-
-
 ![OSD2](docs/images/osd2.jpg)
 ![OSD3](docs/images/osd3.jpg)
 ![OSD4](docs/images/osd4.jpg)
+

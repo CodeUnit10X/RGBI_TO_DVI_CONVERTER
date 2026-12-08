@@ -473,7 +473,7 @@ impl<const N: usize> Capture<N> {
         // of each pushed word are whatever was shifted in just before this
         // group of 5, not real pixel data - decoding that belongs to the
         // output side, plan step 5). Needs 6 contiguous RGB pins before the
-        // sync pins (rev2 boards; see board::SYNC_OFF).
+        // sync pins (rev2 and kit boards; see board::SYNC_OFF).
         let sample_ega6_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",
@@ -490,7 +490,7 @@ impl<const N: usize> Capture<N> {
         let sample_ega6 = common.load_program(&sample_ega6_prg.program);
 
         let in_pins: [&Pin<'static, PIO0>; N] = core::array::from_fn(|i| &pins[i]);
-        let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2, 0 elsewhere
+        let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2/kit, 0 on rev1
 
         // clock_divider defaults to 1: one PIO cycle per sys clock.
         let mut cfg = Config::default();

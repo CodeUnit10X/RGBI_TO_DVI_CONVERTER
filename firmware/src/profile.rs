@@ -26,7 +26,7 @@ use embassy_rp::pac;
 use embassy_rp::watchdog::Watchdog;
 use crate::board;
 use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
-#[cfg(feature = "rev2")]
+#[cfg(any(feature = "rev2", feature = "kit"))]
 use crate::capture::EGA6;
 
 /// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes color.
@@ -266,7 +266,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         genlock: false,
         layout: RGBI4,
     },
-    #[cfg(feature = "rev2")]
+    #[cfg(any(feature = "rev2", feature = "kit"))]
     // EGA 350-line (mode 10h / 8x14 text), 21.85 kHz line rate. clk_sys needs
     // 11 x 16.257 MHz = 178.8 MHz, which refdiv 1 cannot reach without
     // exceeding the 1600 MHz VCO limit (12 MHz x fbdiv would need fbdiv 149

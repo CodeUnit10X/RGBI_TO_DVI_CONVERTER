@@ -26,9 +26,11 @@ cfg-if = "1.0.5"
 # Default build: the tandy2hdmi PCB. See src/board.rs.
 #   cargo build --release --features rev1      Rev 1. support these boards sans console, use v1.0 for console support
 #   cargo build --release --features rev2      Rev 2
+#   cargo build --release --no-default-features --features kit   Feather RP2350 HSTX carrier kit (K1)
 default = ["rev2"]
 rev1 = []
 rev2 = []
+kit = []
 
 [profile.release]
 debug = 2

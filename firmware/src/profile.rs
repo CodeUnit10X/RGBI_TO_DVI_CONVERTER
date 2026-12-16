@@ -1,4 +1,4 @@
-//! Source-machine profiles (phase 2: multi-system support).
+//! Source-machine profiles.
 //!
 //! A profile is everything that differs between the machines the converter
 //! can capture: dot clock (which sets clk_sys), frame geometry, where the
@@ -8,14 +8,14 @@
 //! The PIO capture programs always run 11 clk_sys cycles per source dot, so a
 //! profile's clk_sys is simply `11 x dot clock`:
 //!
-//!   * 14.31818 MHz (Tandy, CGA, PCjr, Plantronics)  -> 157.5 MHz
-//!   * 16.000 MHz   (C128 VDC)                       -> 176.0 MHz
+//!   * 14.31818 MHz (Tandy, CGA, PCjr, Plantronics, EGA 200) -> 157.5 MHz
+//!   * 16.000 MHz   (C128 VDC)                               -> 176.0 MHz
+//!   * 16.257 MHz   (EGA 350)                                -> 178.8 MHz
 //!
-//! clk_sys cannot change while embassy's clock tree (timers) is
-//! running, so switching between the two clock families reboots the chip: the
-//! chosen profile is stored in watchdog scratch register 0, which survives a
-//! watchdog reset, and `main` reads it before configuring the clocks. Switching
-//! between profiles that share a clock and palette is done live.
+//! Switching profiles is done live, moving clk_sys if needed (clock.rs). If
+//! that fails the chip reboots into the new profile: the choice is stored in
+//! the watchdog scratch registers, which survive a watchdog reset, and `main`
+//! reads it before configuring the clocks.
 //!
 //! Numbers marked "nominal" come from the machine's CRTC register values, not
 //! from a measurement.
@@ -59,24 +59,21 @@ pub struct Profile {
     pub sys_hz: u32,
     /// PLL_SYS settings for `sys_hz` from a 12 MHz crystal:
     /// 12 MHz / refdiv x fbdiv / (post_div1 x post_div2). refdiv is 1 for
-    /// every profile except EGA-350, which needs refdiv 2 to keep the VCO
+    /// every profile except EGA 350, which needs refdiv 2 to keep the VCO
     /// inside its 750-1600 MHz range (refdiv 1 would need a 1788 MHz VCO).
     pub refdiv: u32,
     pub fbdiv: u32,
     pub post_div1: u32,
     pub post_div2: u32,
     /// PLL_USB settings (clk_hstx, which drives the HSTX pixel clock at
-    /// clk_hstx / 5) from the same 12 MHz crystal. Every profile uses the
-    /// shared 126 MHz (25.2 MHz pixel clock, 640x480 timing): receivers
-    /// reject pixel clocks of about 20 MHz and below, so EGA 350's slower
-    /// lines are handled by genlocking the frame rate instead (hdmi.rs's
-    /// EGA_TUNING). Because this never differs, profile switches only move
-    /// PLL_SYS (clock.rs).
+    /// clk_hstx / 5) from the same 12 MHz crystal. Every profile uses 126 MHz
+    /// (25.2 MHz pixel clock, 640x480 timing); see the EGA 350 entry for why.
     pub usb_refdiv: u32,
     pub usb_fbdiv: u32,
     pub usb_post_div1: u32,
     pub usb_post_div2: u32,
-    /// Expected sync rates, for the console `s` report.
+    /// Expected sync rates. Auto-detect compares hsync_hz with the measured
+    /// line rate.
     #[allow(dead_code)]
     pub hsync_hz: f32,
     #[allow(dead_code)]
@@ -99,10 +96,7 @@ pub struct Profile {
     /// layout has its own longer output frame and always genlocks (hdmi.rs's
     /// EGA_TUNING).
     pub genlock: bool,
-    /// Capture frame shape/buffer count (see `capture::Layout`). Every
-    /// profile uses `RGBI4` for now, including EGA-350, which still runs
-    /// the 4-bit/240-line capture; its own layout arrives with the real
-    /// 6-bit/350-line sampler.
+    /// Capture frame shape and buffer count.
     pub layout: Layout,
 }
 
@@ -127,28 +121,17 @@ impl Profile {
 }
 
 /// Every profile the board can capture. Saved records name a profile by its
-/// index here, so new profiles go at the end. EGA 350 is only on boards
-/// that wire EGA's secondary color inputs (`board::HAS_EGA`): without them
-/// its 6-bit sampler would read HSYNC/VSYNC as color bits. On those boards
-/// EGA 200 takes its index (4); rev1 never had a profile 4 before EGA 200,
-/// so no saved record changes meaning, and rev1 and rev2 records are kept
-/// in different stores anyway.
+/// index here, so new profiles go at the end. EGA 350 is only on boards that
+/// wire EGA's secondary color inputs (`board::HAS_EGA`): without them its
+/// 6-bit sampler would read HSYNC/VSYNC as color bits. EGA 200 is therefore
+/// index 4 on rev1 and 5 on the others, which is safe because boards don't
+/// share saved records.
 pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
-    // Default tuned for BIOS video modes on a Tandy 1000 TX with TGAMODES.COM
-    // (modes 4, 6, 8, 9 and 0Ah). Run 1 at 168 dots: the picture sat right of
-    // centre by 11, 9, 16, 8 and 13 dots. Run 2 at 187 dots: left of center by
-    // about 7, 9, 3, 11 and 6 dots. Both runs center the modes at about 179.5
-    // dots, so 180 leaves every mode within +/-4 dots; the rest is a real
-    // per-mode difference in the TX's horizontal timing that the H position
-    // menu item trims. The asm box pattern (TANBOX) programs the 6845 itself and
-    // centres at 176 (hdelay 1935).
-    // Those TX runs were visual estimates of the built-in video (the TX now
-    // has an EGA card). A 1000 SX's built-in video, measured exactly with a
-    // 1-dot border screen and the Info Edges line, is lossless at 180, 178,
-    // 181, 176 and 174 dots in modes 4, 6, 8, 9 and 0Ah. 178 is the middle of
-    // that range, so every mode is within 4 dots; a slot with the mode's own
-    // H trim makes it exact.
-    // The RL needs about 5 dots less; see TANDY VID II below.
+    // Tandy Video I. hdelay_dots is tuned for the BIOS video modes: measured
+    // on a 1000 SX's built-in video (1-dot border screen, Info Edges line), the
+    // exact values are 180, 178, 181, 176 and 174 dots in modes 4, 6, 8, 9 and
+    // 0Ah. 178 is in the middle, so every mode is within 4 dots; a slot with
+    // the mode's own H trim makes it exact.
     // Vertical: active line 0 lands on capture row 20 with vskip 17 (measured).
     Profile {
         name: "TANDY VID I",
@@ -174,14 +157,12 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         genlock: true,
         layout: RGBI4,
     },
-    // Tandy Graphics 2: same timing as TANDY 1000 but centred for the Tandy
-    // 1000 RL (Video II), and probably the other machines that run later
-    // Tandy video. TGAMODES.COM on an RL with the 180-dot default: picture left
-    // of center by about 8, 1, 3, 7, 2 and 8 dots in modes 4, 6, 8, 9, 0Ah and
-    // E (mean 4.8), so 175 dots. The menu name is short because the System row
-    // is only 24 columns wide; the note carries the full name. Vertical: the
-    // RL's BIOS modes 4, 6, 8, 9 and 0Ah all put picture lines 19..218 at vskip
-    // 17 (ideal 20..219), so 16; mode E sits 2 lines higher still (17..216).
+    // Tandy Video II: same timing as Video I but centered for the Tandy 1000
+    // RL, and probably the other machines with later Tandy video. On an RL,
+    // 180 dots left the picture left of center by about 8, 1, 3, 7, 2 and 8
+    // dots in modes 4, 6, 8, 9, 0Ah and E (mean 4.8), so 175 dots. Vertical:
+    // modes 4, 6, 8, 9 and 0Ah put picture lines 19..218 at vskip 17 (ideal
+    // 20..219), so 16; mode E sits 2 lines higher still (17..216).
     Profile {
         name: "TANDY VID II",
         card: Card::Tandy,
@@ -208,10 +189,9 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     },
     // IBM CGA and Plantronics ColorPlus (6845, 14.318 MHz). Nominal 80-column
     // timing: HSYNC is 10 characters wide and the picture starts 192 dots
-    // after its rising edge, VSYNC 38 lines before active line 0. The test
-    // generator's IBM CGA system produces exactly that signal and lines up at
-    // 191 dots. Not yet checked on a real CGA: the Tandy needed about 8 dots
-    // more than its measured picture start, and a CGA may as well. The PCjr's
+    // after its rising edge, VSYNC 38 lines before active line 0. A test
+    // generator producing that signal lines up at 191 dots. Not yet checked on
+    // a real CGA, which may need a few dots more, as the Tandy did. The PCjr's
     // gate array is probably closer to the Tandy, so try that profile for it.
     Profile {
         name: "IBM CGA",
@@ -268,44 +248,22 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     },
     #[cfg(any(feature = "rev2", feature = "kit"))]
     // EGA 350-line (mode 10h / 8x14 text), 21.85 kHz line rate. clk_sys needs
-    // 11 x 16.257 MHz = 178.8 MHz, which refdiv 1 cannot reach without
-    // exceeding the 1600 MHz VCO limit (12 MHz x fbdiv would need fbdiv 149
-    // at a 1788 MHz VCO); refdiv 2 gives a 894 MHz VCO instead, about 0.015%
-    // low (see docs/ega350-plan.md "Clock"). hsync_hz/vsync_hz/lines are
-    // confirmed: a real EGA card running TESTPAT.EXE's mode 10h colour bars
-    // measured 21.9 kHz / 59.7 Hz with negative VSYNC, via the menu's
-    // Detect item, matching the predicted ~21.85 kHz / ~59.7 Hz and the
-    // negative-VSYNC = 350-line rule. lines stays at the nominal 366 (21.9
-    // kHz / 59.7 Hz = 366.8, within the Detect readout's 1-decimal
-    // rounding). hdelay_dots and vskip are also confirmed, from the H/V
-    // position menu items against that same source: on the old
-    // 4-bit/240-line capture (step 2), H +45 from the 156-dot guess landed
-    // on 111 and V +0 meant the 15-line vskip guess was already right. On
-    // the full EGA6 capture/display (640x350, genlocked), H needed one more
-    // dot, so 112; vskip 15 still right. The Info Edges check against a
-    // screen with a 1-dot border then settled it at 110: L350 R350 there,
-    // L2 R0 one dot later (left border line lost), L0 R2 one dot earlier.
-    // (An earlier colour-bar check gave 111, misled by the menu's H readout,
-    // which truncated the calibrated phase offset instead of rounding.)
+    // 11 x 16.257 MHz = 178.8 MHz. refdiv 1 would need a 1788 MHz VCO, over the
+    // 1600 MHz limit; refdiv 2 gives an 894 MHz VCO, about 0.015% low.
     //
-    // Genlock is required (hdmi.rs forces it on for this layout whatever
-    // the Low latency setting says): EGA6 has only 2 buffers, and the
-    // display reads the newest complete one while the capture fills the
-    // other, which is only safe with the output frame locked to the
-    // source's. 59.7 Hz is 0.38% slower than the 59.925 Hz output, so the
-    // output runs 2 extra back-porch lines for this layout (527 total,
-    // 59.70 Hz) - see hdmi.rs's EGA_TUNING.
+    // Measured on a real EGA card in mode 10h: 21.9 kHz / 59.7 Hz, negative
+    // VSYNC. lines is the nominal 366 (the rounded rates give 366.8).
+    // hdelay_dots and vskip are exact: with a 1-dot border screen the Info
+    // Edges line reads L350 R350 at 110 dots, and loses a border line one dot
+    // either way.
     //
-    // Ruled out on real hardware along the way: a lower, EGA-matched HSTX
-    // pixel clock (usb_* below). Isolated on a second RP2350 board with a
-    // minimal DVI-only firmware (dvi_pll_test, beside this repo): another
-    // divider recipe for the same 126 MHz clk_hstx locked fine, but 100 MHz
-    // and 87.75 MHz (20 and 17.55 MHz pixel clocks) gave "no signal" on
-    // every monitor tried - most likely below the ~25 MHz minimum HDMI/DVI
-    // receivers commonly accept. So EGA keeps the shared 126 MHz/25.2 MHz
-    // clock. Also ruled out: a much longer output frame (580 or 670 lines)
-    // to slow the output's progress down the picture - test displays lost
-    // sync. Neither is needed once the display reads complete frames.
+    // Genlock is required, so hdmi.rs forces it on for this layout whatever
+    // the Low latency setting says: see EGA_TUNING there.
+    //
+    // Don't lower the HSTX pixel clock (usb_* below) to match EGA's slower
+    // lines: 20 and 17.55 MHz gave "no signal" on every monitor tried, most
+    // likely because receivers commonly require about 25 MHz. Much longer
+    // output frames (580 or 670 lines) also lost sync.
     Profile {
         name: "EGA 350",
         card: Card::Ega,
@@ -331,20 +289,13 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         layout: EGA6,
     },
     // EGA card in its 200-line modes (0-7, 0Dh 320x200x16, 0Eh 640x200x16).
-    // The card then sends the same signal as CGA - 15.70 kHz, 262 lines,
-    // positive VSYNC, plain RGBI with pin 6 as intensity - and an EGA
-    // monitor shows it the way a CGA one would, so this is IBM CGA's capture
-    // under the card's own name. Its own entry also gives it its own slot
-    // offsets (an EGA card's picture need not start where a CGA's does) and
-    // keeps auto-detect on EGA profiles when the card changes mode. Timing
-    // copied from IBM CGA except hdelay_dots: on a real EGA card in mode 0Dh
-    // (320x200, 1-dot border screen) the Info Edges check read L200 R200
-    // only at H +9 from CGA's 191, so 182 - the card starts its picture 9
-    // dots sooner after HSYNC than a CGA card. vskip 17 holds: L200 means
-    // the left border line fills every counted row. Mode 0Eh (640x200x16)
-    // is also exact at 182. The card's CGA-compatible modes 4 and 5 start
-    // 7 dots later (exact at 189): a slot with H -7 for those.
-    // Last, after EGA 350, so adding it moved no saved profile index.
+    // The card then sends the same signal as CGA (15.70 kHz, 262 lines,
+    // positive VSYNC, plain RGBI with pin 6 as intensity), so this is IBM CGA's
+    // timing with the EGA card's own picture position. A separate entry also
+    // keeps auto-detect on EGA profiles when the card changes mode.
+    // hdelay_dots and vskip are exact on a real EGA card in modes 0Dh and 0Eh
+    // (1-dot border screen, Info Edges L200 R200). The CGA-compatible modes 4
+    // and 5 start 7 dots later (exact at 189): use a slot with H -7 for those.
     Profile {
         name: "EGA 200",
         card: Card::Ega,
@@ -385,10 +336,9 @@ pub fn set_active(i: usize) {
     ACTIVE.store(i.min(PROFILES.len() - 1), Ordering::Relaxed);
 }
 
-/// Switching needs a reboot if clk_hstx or the palette (both fixed when
-/// core 1 starts) would change. A clk_sys change doesn't: see
-/// `family_change` and clock.rs. No two profiles differ in these
-/// today; this stays as the fallback.
+/// Switching needs a reboot if clk_hstx or the palette (both fixed when core 1
+/// starts) would change. No two current profiles differ in these. A clk_sys
+/// change doesn't need one: see `family_change`.
 pub fn needs_reboot(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);
     a.palette != b.palette
@@ -398,8 +348,8 @@ pub fn needs_reboot(from: usize, to: usize) -> bool {
         || a.usb_post_div2 != b.usb_post_div2
 }
 
-/// Switching moves clk_sys (a live family switch: actions.rs) if the two
-/// profiles are in different clock families, or the layout changes.
+/// Whether switching needs a live family switch (`Actions::change_family`):
+/// clk_sys or the layout changes.
 pub fn family_change(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);
     a.sys_hz != b.sys_hz || a.layout != b.layout

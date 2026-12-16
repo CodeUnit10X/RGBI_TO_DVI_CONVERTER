@@ -1,11 +1,11 @@
-//! Board specific configurations
+//! Board-specific configuration.
 //!
-//! Default build: the tandy2hdmi PCB.
-//!   cargo build --release --features rev2      Current R2 boards
-//!   cargo build --release --features rev1      Current R1 boards
+//!   cargo build --release                       Rev 2 PCB (default)
+//!   cargo build --release --no-default-features --features rev1
+//!                                               Rev 1 PCB
 //!   cargo build --release --no-default-features --features kit
-//!                                              Through-hole kit carrier (K1) for the
-//!                                              Adafruit Feather RP2350 with HSTX port
+//!                                               Through-hole kit carrier (K1) for the
+//!                                               Adafruit Feather RP2350 with HSTX port
 //!
 //! What each board has:
 //!   rev1: 6 capture pins (no EGA), settings in flash
@@ -18,11 +18,11 @@ const _: () = assert!(
         + cfg!(feature = "rev2") as u8
         + cfg!(feature = "kit") as u8
         == 1,
-    "enable exactly one board feature: rev1, rev2 or kit (kit needs --no-default-features)"
+    "enable exactly one board feature: rev1, rev2 or kit (rev1 and kit need --no-default-features)"
 );
 
-/// The mutli directional switch mapping in the order menu.rs expects: up, down, left,
-/// right, press. Usage: `board::buttons!(p)`.
+/// The 5-way switch inputs in the order menu.rs expects: up, down, left, right,
+/// press. Usage: `board::buttons!(p)`.
 macro_rules! buttons {
     ($p:ident) => {{
         use ::embassy_rp::gpio::{Input, Pull};
@@ -71,9 +71,9 @@ pub const NAME: &str = "rev1";
 #[cfg(feature = "kit")]
 pub const NAME: &str = "kit";
 
-/// Whether the capture pins include EGA's secondary colour inputs (B', R'),
-/// which the EGA 350 profile needs. Keep in step with the
-/// `#[cfg(any(feature = "rev2", feature = "kit"))]` on that profile in profile.rs.
+/// Whether the capture pins include EGA's secondary color inputs (B', R'),
+/// which the EGA 350 profile needs. Keep in step with the `#[cfg]` on that
+/// profile in profile.rs.
 pub const HAS_EGA: bool = cfg!(any(feature = "rev2", feature = "kit"));
 
 #[cfg(any(feature = "rev2", feature = "kit"))]
@@ -81,10 +81,9 @@ pub const CAPTURE_PINS: usize = 8;
 #[cfg(not(any(feature = "rev2", feature = "kit")))]
 pub const CAPTURE_PINS: usize = 6;
 
-/// The capture pins, R1/Prototypes PIO pins: R, G, B, I, HSYNC, VSYNC, starting at
-/// PIN_BASE.
-/// R2 PIO pins: R,G,B,I,B',R',HSYNC, VSYNC
-/// Kit: the same order on GP22..GP29 (Feather SCK, MO, D24, D25, A0, A1, A2, A3)
+/// The capture pins, in PIO order starting at PIN_BASE.
+///   rev1: R, G, B, I, HSYNC, VSYNC
+///   rev2 and kit: R, G, B, I, B', R', HSYNC, VSYNC
 /// Usage: `board::capture_pins!(common, p)`.
 macro_rules! capture_pins {
     ($common:ident, $p:ident) => {{
@@ -130,15 +129,14 @@ cfg_if::cfg_if! {
             pub mod storage {
                 /// 7-bit I2C address of the EEPROM.
                 pub const I2C_ADDR: u8 = 0x50;
-                /// Bus speed: 400 kHz fast mode, supported by both parts.
+                /// Bus speed: 400 kHz fast mode.
                 pub const I2C_HZ: u32 = 400_000;
-                /// Usable size in bytes. Final boards: Microchip 24LC08BT (1 KB). The
-                /// prototype's AT24C16 is 2 KB, but using only the first 1 KB is fine.
+                /// Size in bytes: Microchip 24LC08BT (1 KB).
                 pub const EEPROM_BYTES: u16 = 1024;
-                /// Page write buffer, 16 bytes on both parts. A single write must not
-                /// cross a page boundary.
+                /// Page write buffer. A single write must not cross a page
+                /// boundary.
                 pub const PAGE_SIZE: u16 = 16;
-                /// Longest internal write cycle (5 ms on both parts).
+                /// Longest internal write cycle.
                 pub const WRITE_MS: u64 = 5;
             }
         } else {
@@ -193,20 +191,18 @@ pub(crate) use open_store;
 
 /// TMDS lane (0 = blue / D0, 1 = green / D1, 2 = red / D2) -> HSTX output bit
 /// (bit n = GP12 + n). The clock is on bits 2 and 3 (GP14/15) on every board.
-/// Currently rev 1 and 2 use the same mapping, some prototypes used to require
-/// different mappings. The Feather's HSTX port has D2 on GP12/13, D1 on GP16/17
-/// and D0 on GP18/19.
+///   rev1 and rev2: D0 on GP12/13, D2 on GP16/17, D1 on GP18/19
+///   kit:           D2 on GP12/13, D1 on GP16/17, D0 on GP18/19
 #[cfg(not(feature = "kit"))]
 pub const LANE_TO_BIT: [usize; 3] = [0, 6, 4];
 #[cfg(feature = "kit")]
 pub const LANE_TO_BIT: [usize; 3] = [6, 4, 0];
 
-/// True when every HSTX pair is wired with + and - swapped PCBs:
-/// the net labels D0+/D0- etc. Can be inverted for boards like the
-/// feather.
+/// True when + and - are swapped in every HSTX pair (- on the even GPIO), as on
+/// the rev1 and rev2 PCBs.
 pub const SWAP_POLARITY: bool = !cfg!(feature = "kit");
 
-/// First capture pin (R): GP0 on the PCBs and the prototype, GP22 (SCK) on the kit.
+/// First capture pin (R): GP0 on the PCBs, GP22 (SCK) on the kit.
 #[cfg(not(feature = "kit"))]
 pub const PIN_BASE: usize = 0;
 #[cfg(feature = "kit")]

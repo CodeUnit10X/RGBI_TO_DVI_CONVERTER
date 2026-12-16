@@ -1,10 +1,10 @@
 //! Automatic calibration of the horizontal sampling position.
 //!
 //! 1. Sampling phase (sub-pixel): sweep hdelay over the 11 clocks of one
-//!    pixel, count frame-to-frame differences at each, and pick the centre of
+//!    pixel, count frame-to-frame differences at each, and pick the center of
 //!    the stable window. Needs a static picture with some detail.
 //! 2. Whole-dot alignment: in 320-wide content every pixel covers two dots
-//!    starting on an even dot, so colour changes fall on even boundaries.
+//!    starting on an even dot, so color changes fall on even boundaries.
 //!    If nearly all changes fall on odd boundaries, the window is one dot
 //!    off; try one dot each way and keep whichever shows more content at the
 //!    picture edges. 640-wide content gives no parity information.
@@ -17,13 +17,9 @@ use crate::capture::{
     WORDS_PER_LINE,
 };
 
-/// `stability`'s frame-to-frame diff is taken over a snapshot of every
-/// `SNAP_STRIDE`-th word of every line, not a full frame copy: a complete
-/// frame already doesn't fit twice for EGA-350's planned 6-bit, 350-line
-/// layout, and this stays small (19.2 KB here) regardless of how big a
-/// future profile's own capture buffer grows, so it never needs revisiting
-/// when one does. Whole words are kept (never split), so the diff is still
-/// an exact nibble count, just over 1/SNAP_STRIDE of the picture's words.
+/// `stability` compares snapshots of every `SNAP_STRIDE`-th word of each line,
+/// not full frames: a second full EGA frame wouldn't fit in RAM. Whole words are
+/// kept, so the diff is an exact nibble count over 1/SNAP_STRIDE of the words.
 pub const SNAP_STRIDE: usize = 4;
 pub const SNAP_WORDS_PER_LINE: usize = WORDS_PER_LINE / SNAP_STRIDE;
 pub const SNAP_WORDS: usize = SNAP_WORDS_PER_LINE * LINES;
@@ -31,12 +27,10 @@ pub type Snapshot = [u32; SNAP_WORDS];
 
 /// Fewer color changes per frame than this: not enough detail to calibrate.
 const MIN_TRANSITIONS: u32 = 400;
-/// Smallest frame-to-frame difference (3 frame pairs) still counted as a
-/// static picture; a blinking cursor stays well below this. Scaled down by
-/// SNAP_STRIDE from the original full-frame value (2000): the diff is now
-/// over 1/SNAP_STRIDE as many words, so the same real-world change should
-/// score about 1/SNAP_STRIDE as high. NOT yet retested against real
-/// hardware at this new scale - the first thing to check once we test.
+/// Largest frame-to-frame difference (over 3 frame pairs) still counted as a
+/// static picture; a blinking cursor stays well below this. 2000 is the
+/// full-frame value, scaled to the words a snapshot samples. The scaled limit
+/// has not been verified on hardware.
 const MOVING_LIMIT: u32 = 2000 / SNAP_STRIDE as u32;
 /// Fraction (in tenths) of changes on one parity that counts as decisive.
 const PARITY_TENTHS: u32 = 9;
@@ -46,8 +40,7 @@ const PARITY_TENTHS: u32 = 9;
 /// absolute allowance so a blinking cursor or a few noisy pixels on an
 /// otherwise clean picture don't break the window.
 const STABLE_REL_DIV: u32 = 8;
-/// Scaled down by SNAP_STRIDE from the original full-frame value (16); see
-/// MOVING_LIMIT.
+/// Full-frame value scaled like MOVING_LIMIT.
 const STABLE_ABS: u32 = 16 / SNAP_STRIDE as u32;
 /// The picture-edge test only decides the direction if one candidate shows
 /// clearly more non-black edge dots than the other; otherwise (usually both
@@ -64,7 +57,7 @@ pub struct Report {
     pub after: u32,
     /// Stable window width in clocks (0 if the sweep didn't run).
     pub window: usize,
-    /// Colour changes counted in one frame.
+    /// Color changes counted in one frame.
     pub transitions: u32,
     pub parity: &'static str,
     pub result: &'static str,
@@ -125,7 +118,7 @@ fn diffs_sampled(snap: &Snapshot, f: &[u32]) -> u32 {
     d
 }
 
-/// Colour changes between horizontally adjacent dots: (at even x, at odd x),
+/// Color changes between horizontally adjacent dots: (at even x, at odd x),
 /// where a change "at x" is between dots x-1 and x.
 fn transitions(f: &[u32]) -> (u32, u32) {
     let (mut even, mut odd) = (0, 0);
@@ -232,14 +225,14 @@ pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Snapshot)
     }
 
     // 2. Sampling phase: sweep +/-5 clocks (one full pixel).
-    let centre = p.hdelay;
+    let center = p.hdelay;
     let mut diffs = [0u32; CLKS_PER_DOT as usize];
     for (i, d) in diffs.iter_mut().enumerate() {
-        p.hdelay = centre - SPREAD + i as u32;
+        p.hdelay = center - SPREAD + i as u32;
         match stability(p, snap).await {
             Some(t) => *d = t,
             None => {
-                p.hdelay = centre;
+                p.hdelay = center;
                 let _ = restart(p).await;
                 r.result = "signal lost during calibration; kept current settings";
                 return r;
@@ -251,12 +244,12 @@ pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Snapshot)
     let thr = mn + mn / STABLE_REL_DIV + STABLE_ABS;
     match stable_window(&diffs, thr) {
         Some((mid, len)) if mn <= MOVING_LIMIT && len >= 4 => {
-            p.hdelay = centre - SPREAD + mid as u32;
+            p.hdelay = center - SPREAD + mid as u32;
             r.window = len;
         }
         _ => {
             // Changing picture, no clear window, or no edges to find one.
-            p.hdelay = centre;
+            p.hdelay = center;
             let _ = restart(p).await;
             r.result = "picture changing or no clear sampling window; kept current settings";
             return r;
@@ -269,7 +262,7 @@ pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Snapshot)
         let total = e + o;
         if total >= MIN_TRANSITIONS && o * 10 >= total * PARITY_TENTHS {
             // Pairs straddle odd dots: one dot off, direction unknown. Both
-            // directions fix the pairing; only one centres the picture.
+            // directions fix the pairing; only one centers the picture.
             let chosen = p.hdelay;
             let mut early = *p;
             early.hdelay = chosen - CLKS_PER_DOT;

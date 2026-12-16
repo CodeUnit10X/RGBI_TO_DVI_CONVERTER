@@ -49,9 +49,9 @@ fn version() {
     println!("cargo:rustc-env=FW_VERSION={short}");
     println!("cargo:rustc-env=FW_DESCRIBE={full}");
 
-    // Re-run on a commit, checkout, tag or staged change, and on source
-    // edits (for the dirty mark).
-    // (Only paths that exist: a missing one makes cargo re-run every build.)
+    // Re-run on a commit, checkout, tag or staged change, and on source edits
+    // (for the dirty mark). Skip missing paths: they make cargo re-run every
+    // build.
     for p in [".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs", "src", "Cargo.toml"] {
         if std::path::Path::new(p).exists() {
             println!("cargo:rerun-if-changed={p}");

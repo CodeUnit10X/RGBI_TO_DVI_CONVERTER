@@ -4,7 +4,6 @@ use embassy_time::{Duration, Instant, Timer};
 use crate::capture::Params;
 use crate::{hdmi, profile};
 
-// save.rs
 
 #[cfg(feature = "rev2")]
 pub use eeprom::EepromStore;
@@ -16,21 +15,21 @@ pub use flash::FlashStore;
 #[cfg(not(feature = "rev2"))]
 pub type Store = FlashStore;
 
-// The 16-byte record codec below is the EEPROM format only; the flash
-// backend (older boards) keeps its own SLT2 page layout.
+// First byte of a 16-byte EEPROM record. The flash backend (rev1 and kit) has
+// its own page layout.
 #[cfg(feature = "rev2")]
 const MAGIC: u8 = 0xA5;
 
 // ---- Factory reset -------------------------------------------------------------
 
-/// How long the centre button must be held at power-up to clear every
+/// How long the center button must be held at power-up to clear every
 /// saved slot.
 const RESET_HOLD: Duration = Duration::from_secs(3);
 
 /// Set when this boot cleared the slots, so the UI can say so.
 pub static FACTORY_RESET: AtomicBool = AtomicBool::new(false);
 
-/// Factory reset at power-up: if `press` (the centre button) is held for
+/// Factory reset at power-up: if `press` (the center button) is held for
 /// RESET_HOLD from boot, clear every slot and the last-used record, then
 /// wait for the button to be let go (so the held press doesn't also open the
 /// menu). Returns whether it cleared. There is no picture yet at this
@@ -89,8 +88,8 @@ pub struct Record {
     pub low_latency_en: bool,
     pub h_offset: i16,
     pub v_offset: i16,
-    /// Auto-detect on (stored in a byte older firmware wrote as 0, so old
-    /// records load with it off).
+    /// Auto-detect on. Older firmware wrote this byte as 0, so its records load
+    /// with it off.
     pub auto_detect: bool,
 }
 impl Record {
@@ -213,10 +212,10 @@ mod eeprom {
         type Error = ();
         async fn store_last(&mut self, record_id: usize) -> Result<(), ()> {
             if record_id >= RECORD_COUNT { return Err(()); }
-            let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; //last page
+            let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE; // last page
             let dev = self.dev_address | (byte_addr >> 8) as u8;
             let word = byte_addr as u8;
-            //write the latest/last page to our control record
+            // Record the last-used slot in the control page.
             let mut out: [u8; 3] = [0; 3];
             out[0] = word;
             out[1..].copy_from_slice(&(record_id as u16).to_le_bytes());
@@ -224,9 +223,7 @@ mod eeprom {
             self.wait_ready(dev, word).await
         }
 
-        ///read the control page and fetch the last save record.  Right now
-        /// we only use the last record saved, but the control block may
-        /// expand in the future
+        /// Read the last-used slot from the control page and load its record.
         async fn restore_last(&mut self) -> Result<(Option<usize>, Option<Record>), ()> {
             let byte_addr: u16 = EEPROM_BYTES - PAGE_SIZE;
             let dev = self.dev_address | (byte_addr >> 8) as u8;
@@ -305,7 +302,7 @@ mod flash {
     //!   0..4    magic "SLT2"
     //!   4       last used record (0xFF = none)
     //!   5..8    unused (0xFF)
-    //!   8 + 8*i record i = [valid(1)=1, profile, lowlat, 0, h_off i16 LE, v_off i16 LE]
+    //!   8 + 8*i record i = [valid = 1, profile, lowlat, auto, h_off i16 LE, v_off i16 LE]
     //!   48..52  sequence number (u32 LE, higher = newer)
     //!   52..252 unused (0xFF)
     //!   252..256 CRC-32 of bytes 0..252 (u32 LE)
@@ -526,9 +523,8 @@ mod flash {
             Ok(newest().and_then(|(_, p)| decode(slot_bytes(&p, slot))))
         }
 
-        /// Also makes `slot` the last used one (as the old `slots::save` did),
-        /// so the `store_last` that follows in `Actions::save_slot` finds
-        /// nothing to change and writes nothing.
+        /// Also makes `slot` the last used one, so the `store_last` that follows
+        /// in `Actions::save_slot` finds nothing to change and writes nothing.
         async fn store(&mut self, slot: usize, rec: &Record) -> Result<(), ()> {
             if slot >= RECORD_COUNT {
                 return Err(());

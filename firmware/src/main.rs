@@ -1,6 +1,5 @@
-//! Vintage RGBI -> HDMI (Tandy 1000, CGA/PCjr, C128 80-column):
-//! capture, HDMI output, on-screen menu.
-//!
+//! Vintage RGBI -> HDMI (Tandy 1000, CGA/PCjr, C128 80-column, EGA): capture,
+//! HDMI output, on-screen menu.
 
 
 #![no_std]
@@ -93,7 +92,7 @@ fn clock_config() -> ClockConfig {
             post_div2: pr.usb_post_div2 as _,
         }); // drives clk_hstx (pixel clock = clk_hstx / 5); see profile.rs
     }
-    c.usb_clk = None; // USB and ADC are unused; PLL_USB now drives HSTX
+    c.usb_clk = None; // USB and ADC are unused; PLL_USB drives HSTX
     c.adc_clk = None;
     // clk_peri (the EEPROM's I2C) from PLL_USB, the same 126 MHz for every
     // profile, so it doesn't change when clock.rs moves clk_sys.
@@ -103,7 +102,7 @@ fn clock_config() -> ClockConfig {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    //See if we were rebooted and configure clock based on profile
+    // After a reboot we requested, use its profile to set the clocks.
     let boot_req = profile::take_reboot_request();
     let boot_auto = profile::take_auto_state();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
@@ -111,12 +110,12 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
     clock::init();
 
-    //The storage backing for our Records
+    // Where the save slots are stored.
     let mut store = board::open_store!(p, Irqs);
 
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
 
-    // Buttons first: holding the centre one at power-up is a factory reset
+    // Buttons first: holding the center one at power-up is a factory reset
     // (save::factory_reset), which must happen before the slot is restored.
     let buttons = board::buttons!(p);
     if boot_req.is_none() {
@@ -171,7 +170,6 @@ async fn main(spawner: Spawner) {
     let params = rec.as_ref().map_or(profile::active().params(), Record::params);
     let actions = Actions::new(params, wd, store, slot).await;
 
-    //start async tasks
     spawner.spawn(capture_task(cap).unwrap());
     spawner.spawn(sync::sync_task(sync_counter).unwrap());
     spawner.spawn(ui_task(actions).unwrap());

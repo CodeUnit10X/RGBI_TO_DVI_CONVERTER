@@ -1,16 +1,15 @@
-//! This is the front end capture of RGBI TTL output common  to vintage computers.
-//! It currently supports Tandy graphics I and II, CGA modes, PCjr., and C128 80-column.
-//! Future may include EGA support but this tasks the limits of the RP2350.
-//!
-//! Everything is based off timing of the somewhat ubiquitous 6845 CRT
-//! controller.
+//! Capture of the digital (TTL) RGBI video output of vintage computers: Tandy
+//! Graphics I and II, CGA, PCjr, C128 80-column and, on boards with the extra
+//! color inputs, EGA.
 //!
 //! # CGA / Tandy Graphics video timing
+//!
+//! The reference timing, set by the 6845 CRT controller. Other sources are
+//! described in profile.rs.
 //!
 //! Source key:
 //!   [D] derived from the 14.31818 MHz master clock (standard)
 //!   [P] programmed into the 6845 CRTC (BIOS defaults; software may change)
-//!   [M] must be measured on actual hardware (scope captures)
 //!
 //! ## Clocks
 //!
@@ -30,8 +29,8 @@
 //! | Active time          | 44.69 us       | 44.69 us       | D   |
 //! | Blanking (total)     | 272 px         | 136 px         | D   |
 //! | Blanking time        | 19.0 us        | 19.0 us        | D   |
-//! | Hsync start (px)     | 720 (R2=90)    | MEASURE        | P/M |
-//! | Hsync width          | 80 px (R3=10)  | MEASURE        | P/M |
+//! | Hsync start (px)     | 720 (R2=90)    | varies by mode | P   |
+//! | Hsync width          | 80 px (R3=10)  | varies by mode | P   |
 //!
 //! 80-column text registers: R0=113 (114 chars), R1=80, R2=90, R3=10,
 //! 8 dots per character clock (558.7 ns).
@@ -50,8 +49,6 @@
 //! | Vsync frequency      | 59.92 Hz       | D   |
 //! | Active time          | 12.74 ms       | D   |
 //! | Vblank time          | 3.95 ms        | D   |
-//! | Vsync start line     | MEASURE        | M   |
-//! | Vsync width          | MEASURE        | M   |
 //!
 //! 262 lines = 32 character rows x 8 scanlines + 6 adjust lines.
 //!
@@ -59,26 +56,25 @@
 //!
 //! - 912 = 228 x 4 subcarrier cycles: the dot clock is 4x the NTSC
 //!   color subcarrier (3.579545 MHz), so line timing is NTSC-like.
-//! - Porch and sync positions are software-programmable; the capture
-//!   logic should lock to the hsync edge with a configurable offset
-//!   to the first active pixel rather than hardcoding porch widths.
-//! - Tandy gate array timing may differ from IBM CGA; verify all
-//!   [M] entries against captures from the actual machine.
+//! - Porch and sync positions are software-programmable, so the capture locks
+//!   to the HSYNC edge with an adjustable offset to the first active pixel
+//!   (`Params::hdelay`).
 //!
-//! To achieve a precise pixel clock the rp2350 must be overclocked,
-//! for CGA clk_sys must be exactly 11, for 157.5 Mhz.  For C128's
-//! 16 Mhz pc we need 176 Mhz.  Both PIO state machines run at clkdiv 1,
-//! so each sample lands on an exact multiple of the dot period and the
-//! phase is adjustable in 1/11 pixel steps. One mode covers every video
-//! mode: everything is sampled at the full dot rate (320/160-wide modes
-//! simply repeat pixels).
+//! # Sampling
 //!
-//! Pins: GP0=R GP1=G GP2=B GP3=I GP4=HSYNC GP5=VSYNC
-//! TTL levels converted via 74LVC245 or comperable level converter.
-//! Frames are 640 x 240 at 4 bpp: 200 active lines + 20 border lines above
-//! and below, so line doubling gives exactly 640 x 480.
-//! Four frame buffers are shared by the capture task, the HDMI output
-//! (core 1).
+//! clk_sys is exactly 11 x the source's dot clock (157.5 MHz for CGA, see
+//! profile.rs) and both PIO state machines run at clkdiv 1, so each sample
+//! lands on an exact multiple of the dot period and the phase is adjustable in
+//! 1/11 pixel steps. Everything is sampled at the full dot rate; 320- and
+//! 160-wide modes simply repeat pixels.
+//!
+//! RGBI frames are 640 x 240 at 4 bits per pixel: 200 active lines plus 20
+//! border lines above and below, so line doubling gives exactly 640 x 480. EGA
+//! 350-line frames are 640 x 350 at 6 bits per pixel. The frame buffers are
+//! shared by the capture task, the HDMI output (core 1) and calibration.
+//!
+//! The pins are listed in board.rs. The inputs need 5 V to 3.3 V conversion (a
+//! 74LVC245 or similar).
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -93,8 +89,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 
-/// For everything excluding EGA mode, we capture 4 bits per pixel, the horizontal and vertical
-/// syncs.
+/// First capture pin; the color inputs start here, followed by the syncs.
 pub const PIN_BASE: usize = crate::board::PIN_BASE;
 pub const PIN_HSYNC: usize = PIN_BASE + crate::board::SYNC_OFF;
 pub const PIN_VSYNC: usize = PIN_BASE + crate::board::SYNC_OFF + 1;
@@ -112,30 +107,25 @@ const TIMING_IRQ: usize = 4; // must match the PIO programs
 pub enum SampleFormat {
     /// 4 bits/pixel (RGBI), 8 pixels packed per 32-bit word.
     Rgbi4,
-    /// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (2 bits
-    /// of each word unused; see the sampler program in `Capture::new`).
+    /// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (the low 2
+    /// bits unused; see the sampler program in `Capture::new`).
     Ega6,
 }
 
-/// A profile family's capture frame shape: how a captured frame packs into
-/// words, how many words make up a line, and how many buffers `FrameStore`
-/// keeps for it. Every `Layout` shares one physical arena (sized to the
-/// largest), sliced differently depending on the active profile, so adding
-/// a bigger/differently-packed layout (EGA 350-line's 6-bit, 5-pixels-per-
-/// word format) only grows the arena, not a second one alongside it.
+/// The shape of a captured frame and how many buffers `FrameStore` keeps for
+/// it. All layouts share one arena, sized to the largest and sliced for the
+/// active profile.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub words_per_line: usize,
     pub lines: usize,
-    /// 1 capturing + 1 newest-ready + 1 per consumer: safe as long as every
-    /// consumer may hold a complete frame for a whole output period at
-    /// once (`hold_ok`). EGA 350-line's buffers are too big to afford that
-    /// many (see docs/ega350-plan.md "Memory"), so it uses 2 and `hold_ok:
-    /// false`: no consumer may freeze-and-hold one of these 2. The HDMI side
-    /// instead genlocks its output frame to the capture and reads the newest
-    /// complete buffer (`FrameStore::newest`) while the capture fills the
-    /// other - see hdmi.rs's EGA_TUNING.
+    /// With `hold_ok`: 1 capturing + 1 newest complete + 1 per consumer.
     pub bufs: usize,
+    /// Whether consumers may hold a complete frame while reading it. EGA
+    /// 350-line only has room for 2 buffers, so it can't: the HDMI side
+    /// genlocks its output to the capture and reads the newest complete buffer
+    /// (`FrameStore::newest`) while the capture fills the other. See hdmi.rs's
+    /// EGA_TUNING.
     pub hold_ok: bool,
     pub format: SampleFormat,
 }
@@ -149,17 +139,15 @@ impl Layout {
     }
 }
 
-/// Today's default capture shape: 640-wide, 4-bit RGBI, the fixed 240-line
-/// capture window (200 active + 20 border lines each side). 4 buffers
-/// comfortably covers 1 capturing + 1 ready + both consumers holding one
-/// each.
+/// 4-bit RGBI, 640 dots wide, in a 240-line window (200 active + 20 border
+/// lines each side). 4 buffers: 1 capturing + 1 ready + 1 for each of the two
+/// consumers.
 pub const RGBI4: Layout =
     Layout { words_per_line: WORDS_PER_LINE, lines: LINES, bufs: 4, hold_ok: true, format: SampleFormat::Rgbi4 };
 
-/// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (640 / 5 =
-/// 128 words/line), the real 350-line window. Only 2 buffers fit (a 3rd
-/// would be 537,600 bytes on its own, more than the RP2350's whole 512 KB
-/// RAM), so `hold_ok` is false - see `Layout::hold_ok` and hdmi.rs.
+/// EGA 350-line: 6 bits/pixel, 5 pixels per word (640 / 5 = 128 words/line).
+/// Only 2 buffers fit (3 would take 537,600 bytes, more than the RP2350's whole
+/// RAM), so `hold_ok` is false.
 pub const EGA6: Layout =
     Layout { words_per_line: WIDTH / 5, lines: 350, bufs: 2, hold_ok: false, format: SampleFormat::Ega6 };
 
@@ -206,7 +194,7 @@ pub async fn halt(timeout_ms: u64) -> bool {
     true
 }
 
-/// Shared triple-buffered frame store.
+/// The shared frame store.
 pub static FRAMES: FrameStore = FrameStore::new();
 
 /// Raw nibble: bit0=R bit1=G bit2=B bit3=I
@@ -215,14 +203,14 @@ pub fn pixel(fb: &[u32], x: usize, y: usize) -> u8 {
     ((fb[y * WORDS_PER_LINE + (x >> 3)] >> ((x & 7) * 4)) & 0xF) as u8
 }
 
-/// Raw nibble -> standard CGA/Tandy colour index (IRGB, 0-15)
+/// Raw nibble -> standard CGA/Tandy color index (IRGB, 0-15)
 #[inline]
 pub fn to_cga(n: u8) -> u8 {
     (n & 8) | ((n & 1) << 2) | (n & 2) | ((n >> 2) & 1)
 }
 
 // ---------------------------------------------------------------------------
-// Frame store: 1 producer (capture), 1 consumer (DVI)
+// Frame store: 1 producer (capture), 2 consumers (HDMI output, calibration)
 // ---------------------------------------------------------------------------
 
 /// Consumer slots for `FrameStore::acquire`.
@@ -248,10 +236,8 @@ struct State {
 /// core 0 code that takes the critical section in a tight loop.
 const FRAME_LOCK: usize = 24;
 
-/// One physical arena, sized to the largest `Layout` any profile uses,
-/// sliced into that profile's own buffer count and size at boot. Only one
-/// shape is ever live at a time (the active profile's), so the arena never
-/// has to hold two layouts' worth of buffers at once.
+/// The frame buffers: one arena sized to the largest `Layout`, sliced into the
+/// active profile's buffer count and size.
 pub struct FrameStore {
     arena: UnsafeCell<[u32; MAX_ARENA_WORDS]>,
     state: UnsafeCell<State>,
@@ -343,9 +329,8 @@ impl FrameStore {
             while next < bufs && (next == s.ready || s.held.contains(&next)) {
                 next += 1;
             }
-            // Every buffer taken (shouldn't happen: the active layout's
-            // `bufs` must leave room for 1 capturing + 1 ready + every
-            // consumer's hold) - stay put rather than walk off the arena.
+            // Every buffer taken (shouldn't happen, see `Layout::bufs`): stay
+            // put rather than walk off the arena.
             if next < bufs {
                 s.cap = next;
             }
@@ -368,11 +353,10 @@ impl FrameStore {
         }
     }
 
-    /// Newest complete frame's buffer index and number, *without* holding
-    /// it. For a consumer that keeps its reads safe by staying in phase
-    /// with the capture instead (HDMI on EGA6, see hdmi.rs's EGA_TUNING):
-    /// with only 2 buffers, holding one would leave the capture nowhere to
-    /// go but back onto the frame being shown.
+    /// Newest complete frame's buffer index and number, *without* holding it,
+    /// for a consumer that keeps its reads safe by staying in phase with the
+    /// capture (HDMI on EGA6, see hdmi.rs's EGA_TUNING). With only 2 buffers,
+    /// holding one would force the capture onto the frame being shown.
     pub fn newest(&self) -> Option<(usize, u32)> {
         let (r, n) = self.locked(|s| (s.ready, s.frames));
         if r == NONE { None } else { Some((r as usize, n)) }
@@ -425,7 +409,7 @@ impl<const N: usize> Capture<N> {
         // Startup: hdelay is pulled once and parked in ISR (used only as storage).
         // Each frame: pull a config word ([15:0] = skip - 1, [31:16] = lines - 1),
         // wait for a VSYNC rising edge, skip `vskip` HSYNC edges, then for each of
-        // the 240 lines: wait for an HSYNC rising edge, delay hdelay clocks, and
+        // the frame's lines: wait for an HSYNC rising edge, delay hdelay clocks, and
         // raise IRQ 4 to start the sampler. There is no handshake with the sampler:
         // it finishes a line (640 x 11 clocks) well before the next HSYNC, so the
         // HSYNC wait alone paces it. After the last line, wrap and pull the next
@@ -468,12 +452,10 @@ impl<const N: usize> Capture<N> {
             ".wrap",
         );
 
-        // EGA 6-bit sampler: identical timing (still 11 clocks/pixel), just
-        // 6 bits/pixel and autopush every 30 bits (5 pixels; the top 2 bits
-        // of each pushed word are whatever was shifted in just before this
-        // group of 5, not real pixel data - decoding that belongs to the
-        // output side, plan step 5). Needs 6 contiguous RGB pins before the
-        // sync pins (rev2 and kit boards; see board::SYNC_OFF).
+        // EGA 6-bit sampler: same timing, but 6 bits/pixel and autopush every
+        // 30 bits (5 pixels). Pixels fill bits [31:2] of each word; bits [1:0]
+        // are left over from the previous word. Needs 6 contiguous color pins
+        // before the sync pins (rev2 and kit; see board::SYNC_OFF).
         let sample_ega6_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",
@@ -604,7 +586,7 @@ impl<const N: usize> Capture<N> {
 
 #[embassy_executor::task]
 pub async fn capture_task(mut cap: Capture<{ crate::board::CAPTURE_PINS }>) -> ! {
-    //initial sync polarity check
+    // Initial sync polarity check.
     detect_sync_polarity();
     let mut running: Option<Params> = None;
     loop {

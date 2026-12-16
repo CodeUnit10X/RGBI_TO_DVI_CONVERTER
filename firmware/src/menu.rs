@@ -1,11 +1,12 @@
 //! On-screen menu and 5-way direction switch.
 //!
-//! The switch task debounces five active-low inputs and sends key events;
+//! The switch task debounces five active-low inputs and sends key events to
+//! the menu.
 //!
 //! Items: System (pick a machine profile, PRESS to switch), H/V position,
-//! Low latency (genlock on/off), Calibrate, Load and Save, Info (signal,
-//! lock, board and version), Restart(UPDATE), Exit. 8 items show at a time,
-//! with a scroll bar.
+//! Low latency (genlock on/off), Auto detect, Calibrate, Load, Save, Info
+//! (signal, lock, board and version), Restart(UPDATE), Exit. 8 items show at a
+//! time, with a scroll bar.
 
 use core::fmt::Write as _;
 use core::sync::atomic::Ordering;
@@ -38,8 +39,7 @@ pub static BUTTONS: Channel<CriticalSectionRawMutex, Button, 8> = Channel::new()
 /// Poll the switch every 5 ms. Each line is debounced with an integrator in
 /// both directions: it counts up while the pin reads low and down while it
 /// reads high, and only changes state at the ends of its range (8 samples =
-/// 40 ms). A single noisy or bouncing sample moves it by one step instead of
-/// restarting the whole press, so a held key can no longer fire twice.
+/// 40 ms), so a single noisy or bouncing sample can't end a press or repeat it.
 /// Directions auto-repeat every 120 ms after 400 ms.
 #[embassy_executor::task]
 pub async fn buttons_task(pins: [Input<'static>; 5]) -> ! {
@@ -88,13 +88,13 @@ pub enum Action {
     Restart,
     /// Run automatic calibration.
     Calibrate,
-    /// Switch to this profile (live, or by rebooting when the clock differs).
+    /// Switch to this profile.
     SetSystem(usize),
     /// Apply save slot `n`.
     LoadSlot(usize),
     /// Store the current settings in slot `n`.
     SaveSlot(usize),
-    /// reset to usb bootsel for updating firmware
+    /// Reset to USB BOOTSEL for updating the firmware.
     Update,
 }
 
@@ -186,9 +186,8 @@ impl Menu {
     }
 
     /// Picture offsets from the defaults, in the direction the picture moves:
-    /// + is right / down. H rounds to the nearest dot: calibration leaves
-    /// hdelay up to half a dot off the default's phase, and truncating
-    /// toward zero made one step either side of 0 still read 0.
+    /// + is right / down. H rounds to the nearest dot, because calibration
+    /// leaves hdelay up to half a dot off the default's phase.
     fn offsets(&self, p: &Params) -> (i32, i32) {
         let c = CLKS_PER_DOT as i32;
         let h = (self.defaults.hdelay as i32 - p.hdelay as i32 + c / 2).div_euclid(c);
@@ -446,13 +445,12 @@ impl Menu {
         self.render_scroll_bar();
     }
 
-        /// Lines of the newest captured frame whose first / last dot is non-black,
+    /// Lines of the newest captured frame whose first / last dot is non-black,
     /// and how many picture lines were checked. For checking a profile's
-    /// `hdelay_dots` (lossless capture): with a full-width test pattern on
-    /// screen both counts should equal the total, and a 0 on one side means the
-    /// capture window is a dot off - that edge column is lost and a black one
-    /// added at the other side. Reads the frame unheld, like the EGA output; a
-    /// diagnostic, so an occasional torn read just shows for 250 ms.
+    /// `hdelay_dots`: with a full-width test pattern on screen both counts
+    /// should equal the total. A 0 on one side means the capture window is a
+    /// dot off: that edge column is lost and a black one added at the other
+    /// side. Reads the frame unheld, so an occasional reading may be torn.
     fn edge_counts() -> Option<(u32, u32, u32)> {
         let (b, _) = FRAMES.newest()?;
         let prof = profile::active();
@@ -501,7 +499,7 @@ impl Menu {
         overlay::put_glyph(BAR_COL, FIRST_ROW, ARROW_UP, arrow(more_above), BG);
         overlay::put_glyph(BAR_COL, FIRST_ROW + VISIBLE - 1, ARROW_DOWN, arrow(more_below), BG);
 
-        // Track: the rows between the arrows, a 4-dot line centred in the
+        // Track: the rows between the arrows, a 4-dot line centered in the
         // column. Thumb: the share of the list in view, at least 4 lines.
         let (x, w) = (BAR_COL * 16 + 6, 4);
         let top = (FIRST_ROW + 1) * 8;

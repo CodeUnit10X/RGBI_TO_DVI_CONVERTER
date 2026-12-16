@@ -1,6 +1,6 @@
 //! On screen display overlay
 //!
-//! A fixed box of 384 x 96 captured pixels (shown as 384 x 192 on screen),
+//! A fixed box of 384 x 84 captured pixels (shown as 384 x 168 on screen),
 //! stored in the capture's 4-bit nibble format. Core 0 draws into it; core 1
 //! substitutes its words for the matching source words while converting each
 //! line, so the overlay adds no conversion work. Characters are 8 x 8 font
@@ -18,9 +18,9 @@ pub const OV_WORDS: usize = 48;
 pub const COLS: usize = 24;
 pub const ROWS: usize = 10;
 /// Box height in captured lines: the text rows plus a 4-line bottom margin
-/// (232 output lines).
+/// (168 output lines).
 pub const OV_LINES: usize = ROWS * 8 + 4;
-/// First captured line of the box (centred in 240).
+/// First captured line of the box (centered in 240).
 pub const OV_Y: usize = (240 - OV_LINES) / 2;
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -61,12 +61,12 @@ pub fn row_ptr(line: usize) -> *const u32 {
     unsafe { (BUF.0.get() as *const [u32; OV_WORDS]).add(line) as *const u32 }
 }
 
-/// Capture nibble (bit0=R bit1=G bit2=B bit3=I) for a CGA colour index.
+/// Capture nibble (bit0=R bit1=G bit2=B bit3=I) for a CGA color index.
 pub const fn raw(c: u8) -> u8 {
     ((c >> 2) & 1) | (((c >> 1) & 1) << 1) | ((c & 1) << 2) | (c & 8)
 }
 
-/// Draw one character. `fg` and `bg` are CGA colour indices.
+/// Draw one character. `fg` and `bg` are CGA color indices.
 pub fn put_char(col: usize, row: usize, ch: u8, fg: u8, bg: u8) {
     let glyph = font8x8::legacy::BASIC_LEGACY
         .get(ch as usize)
@@ -76,7 +76,7 @@ pub fn put_char(col: usize, row: usize, ch: u8, fg: u8, bg: u8) {
 }
 
 /// Draw an 8 x 8 glyph (font8x8 layout: one byte per line, bit 0 leftmost)
-/// in a character cell. `fg` and `bg` are CGA colour indices.
+/// in a character cell. `fg` and `bg` are CGA color indices.
 pub fn put_glyph(col: usize, row: usize, glyph: [u8; 8], fg: u8, bg: u8) {
     if col >= COLS || row >= ROWS {
         return;
@@ -99,7 +99,7 @@ pub fn put_glyph(col: usize, row: usize, glyph: [u8; 8], fg: u8, bg: u8) {
 }
 
 /// Fill a rectangle in box coordinates: dots across (0..COLS*16), captured
-/// lines down (0..ROWS*8). Clipped to the box. `c` is a CGA colour index.
+/// lines down (0..ROWS*8). Clipped to the box. `c` is a CGA color index.
 pub fn fill(x: usize, y: usize, w: usize, h: usize, c: u8) {
     let n = raw(c) as u32;
     let buf = unsafe { &mut *BUF.0.get() };
@@ -120,7 +120,7 @@ pub fn text(col: usize, row: usize, s: &str, fg: u8, bg: u8) {
     }
 }
 
-/// Fill a text row with the background colour.
+/// Fill a text row with the background color.
 pub fn clear_row(row: usize, bg: u8) {
     for c in 0..COLS {
         put_char(c, row, b' ', bg, bg);

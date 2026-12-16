@@ -2,21 +2,16 @@
 //! active one, e.g. an EGA card going from a 200-line mode to 350-line when
 //! a game starts.
 //!
-//! It works from sync.rs's live measurement (stable lines per frame and the
-//! line rate), so it never interrupts capture to look. Profiles are told
-//! apart only by timing, so it can't choose between profiles that share it
-//! (Tandy Video I / Video II, IBM CGA and an EGA card in 200-line modes all
-//! run 262 lines at 15.70 kHz):
-//! while the active profile fits, it does nothing, and the user's choice
-//! among look-alikes stands.
+//! It uses sync.rs's live measurement (stable lines per frame and line rate),
+//! so it never interrupts capture. Timing can't separate profiles that share
+//! it (Tandy Video I and II, IBM CGA and an EGA card in 200-line modes all run
+//! 262 lines at 15.70 kHz), so while the active profile fits, nothing changes.
 //!
-//! When the source doesn't fit for `HOLD` (on top of the 8 frames sync.rs
-//! needs to call a line count stable, so a game's brief mode-set glitches
-//! don't trigger it), it picks a profile that does fit (see `pick`): a
-//! saved slot first, which brings that slot's position offsets, and the
-//! active card's own profiles over other cards'. A source nothing fits is
-//! left alone. The target always fits what was
-//! measured, so the switch can't loop.
+//! When the source hasn't fit for `HOLD`, `pick` chooses a profile that does.
+//! That is on top of the 8 frames sync.rs needs to call a line count stable,
+//! so brief mode-set glitches don't trigger a switch. A source that nothing
+//! fits is left alone. The target always fits what was measured, so the switch
+//! can't loop.
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use embassy_time::{Duration, Instant};
@@ -38,12 +33,12 @@ pub struct Target {
     pub slot: Option<usize>,
 }
 
-/// Whether `p` fits a source with `lines` per frame at `line_hz`. Lines
-/// within 1, since some profile counts are nominal (EGA 350's 366 could
-/// really be 367); line rate within 1%, which separates 15.70 kHz from
-/// EGA's 21.85 kHz. A rate of 0 (not yet measured) matches on lines alone.
-/// Where two profiles both fit (a 263-line source would fit Tandy's 262 and
-/// the C128's 264), `pick` prefers the exact count.
+/// Whether `p` fits a source with `lines` per frame at `line_hz`. Lines match
+/// within 1, since some profile counts are nominal (EGA 350's 366 could really
+/// be 367). The line rate matches within 1%, which separates 15.70 kHz from
+/// EGA's 21.85 kHz; a rate of 0 (not yet measured) matches on lines alone.
+/// Where two profiles fit (263 lines is within 1 of Tandy's 262 and the C128's
+/// 264), `pick` prefers the exact count.
 pub fn fits(p: &Profile, lines: u32, line_hz: u32) -> bool {
     let rate_ok = line_hz == 0 || {
         let want = p.hsync_hz as u32;

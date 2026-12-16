@@ -9,7 +9,7 @@
 //! and the count is right either way: a wrongly inverted sync still has one
 //! leading edge per period.
 //!
-//! What it gives (all atomics, read by the Info page and, later, auto-detect):
+//! What it gives (all atomics, read by the Info page and auto-detect):
 //! - `LINES`: the stable lines per frame (the same count 8 frames running),
 //!   0 with no signal.
 //! - `ERRORS`: frames whose count broke from the stable value and then went

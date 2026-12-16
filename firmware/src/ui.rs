@@ -72,7 +72,7 @@ async fn auto_switch(a: &mut Actions, menu: &mut Menu, t: autodetect::Target) {
     }
     // A slot saved with auto-detect off mustn't turn it off by being picked.
     autodetect::ENABLED.store(true, Ordering::Relaxed);
-    // EGA 350 and 200 differ in VSYNC polarity; the reboot used to find it.
+    // The new mode may use the other VSYNC polarity (EGA 350 vs 200).
     a.redetect().await;
     menu.set_system(t.profile, a.params);
     run_calibration(a, menu).await;

@@ -1,21 +1,16 @@
 //! DVI/HDMI output via the RP2350 HSTX block, genlocked to the capture.
 //!
-//! 640 x 480, 801 x 525 total, at the same 25.2 MHz / 59.925 Hz pixel
-//! clock for every profile including EGA-350 - a lower, EGA-matched pixel
-//! clock was tried and ruled out (see profile.rs's EGA entry): isolated on
-//! a second RP2350 board, any clk_hstx target under roughly 100 MHz gave
-//! "no signal" on three different monitors/rigs, regardless of PLL
-//! divider recipe or correctly-recomputed vertical timing, pointing at the
-//! resulting ~20 MHz-or-lower pixel clock being below what HDMI/DVI
-//! receivers commonly accept at all (not a PLL defect or a fussy
-//! monitor). Every RGBI4 profile's 240 captured lines are shown twice
-//! (4-bit RGBI through a palette table); EGA-350's 350 real lines are shown
-//! once each, letterboxed (6-bit through two palette tables), from the
-//! newest *complete* frame rather than the live one - see EGA_TUNING.
+//! 640 x 480, 801 x 525 total, with a 25.2 MHz pixel clock and 59.925 Hz frame
+//! rate. Every profile uses the same pixel clock: HDMI/DVI receivers reject
+//! clocks of about 20 MHz and below (see profile.rs's EGA 350 entry).
+//!
+//! RGBI4 profiles show each of their 240 captured lines twice. EGA 350 shows
+//! its 350 lines once each, letterboxed, and differs in how it is genlocked
+//! (see EGA_TUNING); what follows describes RGBI4.
 //!
 //! Genlock: once per output frame, just before the active picture, core 1
 //! reads how far the capture DMA has written into the frame it's filling.
-//! That is the phase of the Tandy relative to the HDMI output. The pixel
+//! That is the phase of the source relative to the HDMI output. The pixel
 //! clock never changes; instead:
 //!   * fine: the 33 back-porch lines vary by +/-4 pixels each (PI control,
 //!     +/-132 px per frame), which absorbs the 59.925 vs 59.923 Hz difference
@@ -24,16 +19,13 @@
 //!     whole line per frame to pull the phase in quickly.
 //! Once locked, rows are read straight from the frame being captured, about
 //! 2.5 rows (~160 us) behind the capture. Unlocked, the last complete frame
-//! is shown, as before. (EGA-350 differs: see EGA_TUNING.)
+//! is shown.
 //!
 //! Runs on core 1 as a polling loop: DMA channels 10/11 ping-pong items into
 //! the HSTX FIFO. Every item lasts at least one output line.
 //!
-//! Pinout (Pico DVI Sock / PiCowbell HSTX):
-//!   GP12 D0+  GP13 D0-   (blue)
-//!   GP14 CK+  GP15 CK-   (clock)
-//!   GP16 D2+  GP17 D2-   (red)
-//!   GP18 D1+  GP19 D1-   (green)
+//! The output is on GP12..GP19; board.rs gives each board's lane order and
+//! polarity.
 
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
@@ -60,25 +52,27 @@ pub static LATE: AtomicU32 = AtomicU32::new(0);
 /// Times the output pipeline was rebuilt after it ran out of step (frames far
 /// shorter than 16.7 ms). Should stay at 0.
 pub static RECOVERIES: AtomicU32 = AtomicU32::new(0);
-/// First late reload since the last read it: bit 31 set, then
-/// source (bits 28-29: 0 black, 1 frame, 2 live), phase (bits 24-25: 0 front
-/// porch, 1 sync, 2 back porch, 3 active) and line index (bits 0-15).
+/// First late reload since boot: bit 31 set, then source (bits 28-29: 0 black,
+/// 1 frame, 2 live), phase (bits 24-25: 0 front porch, 1 sync, 2 back porch,
+/// 3 active) and line index (bits 0-15).
 pub static FIRST_LATE: AtomicU32 = AtomicU32::new(0);
-/// Last step reached inside restart_output (10..16), or 100 after the output
-/// loop timed out waiting for a DMA channel. For debugging a stuck output.
+/// For debugging a stuck output: the last step reached inside restart_output
+/// (10..15). After a stall, the low byte is 100 (rebuilt) or 101 (a DMA channel
+/// would not stop) and the bits above it count the stalls in a row.
 pub static DBG: AtomicU32 = AtomicU32::new(0);
 /// Times a DMA abort did not complete during a rebuild (should stay 0).
 pub static ABORT_FAIL: AtomicU32 = AtomicU32::new(0);
 
 /// 1 while showing black because no new frames are arriving.
 pub static NO_SIGNAL: AtomicU32 = AtomicU32::new(0);
-/// 1 while genlocked and reading rows straight from the frame being captured.
+/// 1 while genlocked (and, for RGBI4, reading rows straight from the frame being
+/// captured).
 pub static LOCKED: AtomicU32 = AtomicU32::new(0);
-/// Last phase error in capture words (80 words = 1 row = 63.7 us);
+/// Last phase error in capture words (RGBI4: 80 words = 1 row = 63.7 us);
 /// positive = capture ahead of target.
 pub static PHASE_ERR: AtomicI32 = AtomicI32::new(0);
-/// Correction applied to the next frame: pixels (fine) or, in coarse mode,
-/// whole lines x 1000.
+/// Correction applied to the next frame: pixels (fine), whole lines x 1000
+/// (coarse), or 9999 after giving up on a source (see GIVEUP_SLEW_FRAMES).
 pub static ADJUST: AtomicI32 = AtomicI32::new(0);
 /// Lines where a live row wasn't captured in time (filled from the previous
 /// frame instead). Should stay at 0 while locked.
@@ -170,9 +164,7 @@ const V_SYNC_WIDTH: u32 = 2;
 const V_BACK_PORCH: u32 = 33; // nominal; varies while acquiring lock
 const V_ACTIVE: u32 = 480;
 
-/// EGA6 letterbox: EGA_BORDER blank + EGA_LINES real + EGA_BORDER blank,
-/// inside the same 25.2 MHz / V_ACTIVE timing every profile uses (a lower,
-/// EGA-matched pixel clock was ruled out, see profile.rs's EGA entry).
+/// EGA6 letterbox: EGA_BORDER blank + EGA_LINES real + EGA_BORDER blank.
 const EGA_BORDER: u32 = 65;
 const EGA_LINES: u32 = 350;
 const _: () = assert!(EGA_BORDER * 2 + EGA_LINES == V_ACTIVE);
@@ -202,7 +194,7 @@ const COARSE_PERSIST: u32 = 8;
 /// frame rate is outside what the output can follow; the output then stops
 /// chasing it (which makes the picture hop up and down) and shows complete
 /// frames on fixed timing, as with Low latency off, for GIVEUP_HOLD frames
-/// before it tries again. `adjust` reads 9999 in this state.
+/// before it tries again. ADJUST reads 9999 in this state.
 const GIVEUP_SLEW_FRAMES: u32 = 330;
 const GIVEUP_HOLD: u32 = 3600;
 /// Max pixels added or removed per back-porch line.
@@ -235,28 +227,24 @@ const RGBI4_TUNING: Tuning = Tuning {
 
 /// EGA 350-line: genlocked frame rate, double-buffered frames.
 ///
-/// The source's lines (~45.66 us) are slower than the output's (31.78 us),
-/// so RGBI4's trick of reading the live frame a couple of rows behind the
-/// capture can't work - the output would overtake the capture partway down.
-/// It doesn't need to: with the output *frame* locked to the source frame,
-/// the display reads the newest complete buffer (`FrameStore::newest`) while
-/// the capture fills the other. Only the frame rates have to match, and they
-/// nearly do already.
+/// The source's lines (~45.66 us) are slower than the output's (31.78 us), so
+/// reading the live frame, as RGBI4 does, would overtake the capture partway
+/// down. Instead the output *frame* is locked to the source frame, and the
+/// display reads the newest complete buffer (`FrameStore::newest`) while the
+/// capture fills the other.
 ///
 /// Frame rate: 59.7 Hz source vs 59.925 Hz output is 0.38%, about 1585 output
 /// pixels per frame - more than the fine control's +/-132. So the output gets
 /// EGA_EXTRA_BP more back-porch lines (527 total, 59.70 Hz, pixel clock and
-/// line rate unchanged; the Feather `ega_frame_rate` test showed the monitor
-/// takes it), leaving a ~17 px residual for the fine control to absorb.
+/// line rate unchanged), leaving ~17 px for the fine control to absorb.
 ///
 /// Phase: at the reference point (start of output active) the capture is at
-/// row r of buffer b, and the display reads the other one. That buffer is
-/// next overwritten (366 - r) source rows later; the display's last read of
-/// it is ~414 output lines (13.2 ms = 288 source rows) after the reference.
-/// So any r below ~77 is safe - and so is the source's 16-row vertical gap
-/// (r -16..0, where "newest" is the buffer just finished and the capture
-/// starts on the other). Target r = 30, roughly mid-window: +/-46 rows
-/// (~2 ms) of slack, versus the 2.5 rows RGBI4 runs on.
+/// row r of one buffer, and the display reads the other. That buffer is next
+/// overwritten (366 - r) source rows later; the display's last read of it is
+/// ~414 output lines (13.2 ms = 288 source rows) after the reference. So any r
+/// below ~77 is safe, and so is the source's 16-row vertical gap (r -16..0,
+/// where "newest" is the buffer just finished and the capture starts on the
+/// other). Target r = 30, roughly mid-window: +/-46 rows (~2 ms) of slack.
 const EGA_EXTRA_BP: u32 = 2;
 const EGA_TUNING: Tuning = Tuning {
     bp_nominal: V_BACK_PORCH + EGA_EXTRA_BP,
@@ -382,7 +370,7 @@ unsafe fn hstx_w(off: usize, v: u32) {
 
 // ---- Palette ----------------------------------------------------------------
 
-/// Standard CGA/Tandy colours by IRGB index (colour 6 is brown).
+/// Standard CGA/Tandy colors by IRGB index (color 6 is brown).
 const PALETTE: [u32; 16] = [
     0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
     0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
@@ -394,7 +382,7 @@ fn rgb565(c: u32) -> u32 {
 }
 
 /// Color of one captured nibble under `palette`.
-fn nibble_colour(palette: Palette, n: u8) -> u32 {
+fn nibble_color(palette: Palette, n: u8) -> u32 {
     let c = to_cga(n);
     match palette {
         Palette::Cga => PALETTE[c as usize],
@@ -407,14 +395,14 @@ fn nibble_colour(palette: Palette, n: u8) -> u32 {
 fn build_lut(palette: Palette) -> [u32; 256] {
     let mut t = [0u32; 256];
     for (i, e) in t.iter_mut().enumerate() {
-        let lo = rgb565(nibble_colour(palette, (i & 0xF) as u8));
-        let hi = rgb565(nibble_colour(palette, (i >> 4) as u8));
+        let lo = rgb565(nibble_color(palette, (i & 0xF) as u8));
+        let hi = rgb565(nibble_color(palette, (i >> 4) as u8));
         *e = lo | (hi << 16);
     }
     t
 }
 
-// ---- EGA 64-colour palette ---------------------------------------------------
+// ---- EGA 64-color palette ---------------------------------------------------
 
 /// Standard EGA decode: a channel's value is 0, 0x55, 0xAA or 0xFF from
 /// its primary and secondary (half-intensity) bit.
@@ -422,31 +410,25 @@ fn ega_channel(primary: u32, secondary: u32) -> u32 {
     primary * 0xAA + secondary * 0x55
 }
 
-/// Raw 6-bit EGA sample -> 24-bit colour. Pin order per the board (rev2;
-/// see capture.rs's EGA6 sampler and board.rs): bit0=R bit1=G bit2=B
-/// bit3=g' bit4=B' bit5=R' - the secondary bits are not adjacent to their
-/// primary; that's the physical pin wiring, not a software choice.
-fn ega_colour(v: u32) -> u32 {
+/// Raw 6-bit EGA sample -> 24-bit color. Bits follow the pin order in board.rs:
+/// bit0=R bit1=G bit2=B bit3=G' bit4=B' bit5=R'.
+fn ega_color(v: u32) -> u32 {
     let r = ega_channel((v >> 0) & 1, (v >> 5) & 1);
     let g = ega_channel((v >> 1) & 1, (v >> 3) & 1);
     let b = ega_channel((v >> 2) & 1, (v >> 4) & 1);
     (r << 16) | (g << 8) | b
 }
 
-/// The EGA LUTs (lut2 alone is 16 KB) live in static storage, not on the
-/// stack: core 1's stack (CORE1_STACK in main.rs) is only 8 KB, far less
-/// than lut2 by itself. `init_ega_luts` fills them once at startup, mapping
-/// closely to `build_lut`'s shape but writing in place instead of
-/// returning by value.
+/// The EGA LUTs, filled once at startup by `init_ega_luts`. Static because lut2
+/// alone is 16 KB and core 1's stack (CORE1_STACK in main.rs) is only 8 KB.
 struct EgaLuts {
     /// Single EGA pixel -> RGB565. Used for the one pixel per captured
     /// word that doesn't pair with an adjacent one in the same word (see
     /// `convert_chunk_ega6`).
     lut1: UnsafeCell<[u32; 64]>,
-    /// Two adjacent EGA pixels (bits[5:0] = left, bits[11:6] = right,
-    /// matching how the sampler's 30-bit autopush lays five of them out
-    /// per word - see capture.rs) -> 2 RGB565 pixels packed in one u32,
-    /// low half first.
+    /// Two adjacent EGA pixels (bits[5:0] = left, bits[11:6] = right, the order
+    /// the sampler packs them in) -> 2 RGB565 pixels packed in one u32, low
+    /// half first.
     lut2: UnsafeCell<[u32; 4096]>,
 }
 // Safety: built once by init_ega_luts() before output_loop starts reading
@@ -457,25 +439,23 @@ static EGA_LUTS: EgaLuts = EgaLuts { lut1: UnsafeCell::new([0; 64]), lut2: Unsaf
 fn init_ega_luts() {
     let lut1 = unsafe { &mut *EGA_LUTS.lut1.get() };
     for (i, e) in lut1.iter_mut().enumerate() {
-        *e = rgb565(ega_colour(i as u32));
+        *e = rgb565(ega_color(i as u32));
     }
     let lut2 = unsafe { &mut *EGA_LUTS.lut2.get() };
     for (i, e) in lut2.iter_mut().enumerate() {
-        let lo = rgb565(ega_colour((i & 0x3F) as u32));
-        let hi = rgb565(ega_colour(((i >> 6) & 0x3F) as u32));
+        let lo = rgb565(ega_color((i & 0x3F) as u32));
+        let hi = rgb565(ega_color(((i >> 6) & 0x3F) as u32));
         *e = lo | (hi << 16);
     }
 }
 
-/// Which pixel format `output_loop` is converting, and its ready-made
-/// LUTs. `run()` builds every format's LUTs once (the palette can't change
-/// without a reboot); `output_loop` picks the active layout's at start-up
-/// and after each hold (live family switch).
+/// The LUTs for the pixel format `output_loop` is converting. `run()` builds
+/// every format's once; `output_loop` picks the active layout's at start-up and
+/// after each hold (live family switch).
 enum PixelLut<'a> {
     Rgbi4(&'a [u32; 256]),
-    /// (single-pixel LUT, two-pixel LUT) - see `build_ega_lut1/2` - plus
-    /// the RGBI4 LUT, for the OSD box (stored in RGBI4 nibbles, see
-    /// `overlay_ega6`).
+    /// (single-pixel LUT, two-pixel LUT), see `EgaLuts`, plus the RGBI4 LUT for
+    /// the OSD box, which is stored in RGBI4 nibbles (see `overlay_ega6`).
     Ega6(&'a [u32; 64], &'a [u32; 4096], &'a [u32; 256]),
 }
 
@@ -502,11 +482,9 @@ const CMD_WORDS: usize = 9;
 const PIXEL_WORDS: usize = WIDTH / 2; // 2 RGB565 pixels per word
 const LINE_WORDS: usize = CMD_WORDS + PIXEL_WORDS;
 
-/// Line buffers, used round-robin by source line number. 3, not 2: when
-/// output row s is loaded, row s-1 is still being sent from its buffer and
-/// row s sits queued in another, so row s+1 needs a third to convert into.
-/// RGBI4 shows each line twice and got away with 2; EGA6 shows each once,
-/// and with 2 its conversion overwrote the line still on its way out.
+/// Line buffers, used round-robin by source line number. EGA6 needs 3: when
+/// output row s is loaded, row s-1 is still being sent from its buffer and row
+/// s sits queued in another, so row s+1 needs a third to convert into.
 const LINEBUFS: usize = 3;
 
 struct LineBufs(UnsafeCell<[[u32; LINE_WORDS]; LINEBUFS]>);
@@ -518,9 +496,7 @@ fn linebuf(i: usize) -> *mut [u32; LINE_WORDS] {
     unsafe { (LINEBUF.0.get() as *mut [u32; LINE_WORDS]).add(i % LINEBUFS) }
 }
 
-/// A fixed all-black active-phase line (EGA6's letterbox border), separate
-/// from the ping-pong `LINEBUF` slots since those get overwritten by real
-/// picture content between the top and bottom border.
+/// A fixed all-black active line for EGA6's letterbox border.
 struct BlankLine(UnsafeCell<[u32; LINE_WORDS]>);
 unsafe impl Sync for BlankLine {}
 static BLANK_ACTIVE_LINE: BlankLine = BlankLine(UnsafeCell::new([0; LINE_WORDS]));
@@ -545,9 +521,8 @@ fn init_linebufs() {
 /// EGA6's words-per-line (128).
 const EGA_WORDS_PER_LINE: usize = crate::capture::EGA6.words_per_line;
 
-/// All-black source line (colour 0), used when there's no input signal.
-/// Sized to the larger of the two formats (bump if a future layout needs
-/// more); the shorter format just reads a prefix of it.
+/// All-black source line (color 0), used when there's no input signal.
+/// Sized for the longer of the two formats; RGBI4 reads a prefix of it.
 #[link_section = ".data"]
 static ZERO_LINE: [u32; EGA_WORDS_PER_LINE] = [0; EGA_WORDS_PER_LINE];
 
@@ -584,14 +559,12 @@ fn convert_chunk(
 const CHUNK: usize = 8;
 
 /// Convert EGA6 source words `from..to` into the pixel part of line buffer
-/// `buf`. Works in pairs of source words (`from`/`to` must be even - see
-/// `Pending::step`): 5 pixels/word x 2 words = 10 pixels = exactly 5 output
-/// words, no fractional remainder. Bit layout per captured word (see
-/// capture.rs's EGA6 sampler, autopush every 30 bits): pixel0 at bits
-/// [7:2], pixel1 [13:8], pixel2 [19:14], pixel3 [25:20], pixel4 [31:26];
-/// bits [1:0] are leftover garbage from the previous group, not pixel
-/// data. The overlay box is drawn afterwards instead, by `overlay_ega6`:
-/// its 8-dot words don't line up with these 10-pixel groups.
+/// `buf`. Works in pairs of source words (`from`/`to` must be even, see
+/// `Pending::step`): 2 words x 5 pixels = 10 pixels = exactly 5 output words.
+/// Each captured word holds pixel0 at bits [7:2], pixel1 [13:8], pixel2
+/// [19:14], pixel3 [25:20] and pixel4 [31:26]; bits [1:0] are not pixel data.
+/// The overlay box is drawn afterwards by `overlay_ega6`: its 8-dot words
+/// don't line up with these 10-pixel groups.
 #[inline(always)]
 fn convert_chunk_ega6(
     lut1: &[u32; 64],
@@ -756,11 +729,9 @@ impl Pending {
                     self.pos = to;
                 }
                 PixelLut::Ega6(t1, t2, t4) => {
-                    // Even-aligned: pixels pack 5/word, so conversion works
-                    // in pairs of source words (see convert_chunk_ega6). A
-                    // `limit` that lands on an odd word just waits one
-                    // source word longer; `finish`'s stuck-progress check
-                    // below still catches and resolves that at line end.
+                    // Convert whole pairs of source words (see
+                    // convert_chunk_ega6). If `limit` is odd, the last word
+                    // waits for its partner; `finish` resolves it at line end.
                     let to = ((self.pos + CHUNK_EGA).min(limit)) & !1;
                     convert_chunk_ega6(t1, t2, self.src, self.ov, self.line, self.pos, to);
                     self.pos = to;
@@ -1093,8 +1064,6 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                 init_pins();
             }
             let clean = unsafe { restart_output() };
-            // Low byte: 100 = rebuilt after a stall, 101 = a DMA channel would not
-            // stop. Above it: how many stalls in a row (this streak).
             DBG.store(((stall_streak.min(200)) << 8) | if clean { 100 } else { 101 }, Ordering::Relaxed);
             RECOVERIES.fetch_add(1, Ordering::Relaxed);
             bad_frames = 0;
@@ -1169,7 +1138,7 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                             }
                         }
                         (addr, count) = (linebuf(s) as *const u32, LINE_WORDS);
-                        // Second copy of line s: the other buffer is free for s+1.
+                        // Second copy of line s: queue the conversion of s+1.
                         if a % 2 == 1 && s + 1 < LINES {
                             queue_line = Some(s + 1);
                         }
@@ -1262,12 +1231,10 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                 // Newest complete EGA frame (buffer index), see below.
                 let mut newest_buf: Option<usize> = None;
 
-                // Newest complete frame (fallback, and the source when unlocked
-                // and the layout can afford to hold one - see Source::Frame
-                // below). A layout that can't (EGA 350-line, 2 buffers) must
-                // never call `acquire`: holding a buffer for a whole output
-                // period is exactly what starves the capture side at 2 buffers
-                // (see Layout::hold_ok). It uses the held-free `newest` instead.
+                // Newest complete frame: the fallback, and the source when
+                // unlocked. A layout that can't hold a frame must never call
+                // `acquire`, which would starve the capture of buffers (see
+                // Layout::hold_ok); it uses `newest` instead.
                 let signal = if hold_ok {
                     match FRAMES.acquire(CONSUMER_HDMI) {
                         Some((f, n)) if n != last_no => {
@@ -1378,11 +1345,11 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                     ADJUST.store(fine, Ordering::Relaxed);
                 }
 
-                // Source for this frame: live when locked, else last complete -
-                // except a layout without hold_ok, which never reads Live: it
-                // reads the newest complete frame, unheld, which the genlock
-                // phase keeps clear of the capture (see EGA_TUNING). Until lock
-                // is reached that can tear for a few seconds; nothing worse.
+                // Source for this frame: live when locked, else the last
+                // complete one. A layout without hold_ok always reads the
+                // newest complete frame, unheld; the genlock phase keeps it
+                // clear of the capture (see EGA_TUNING), though it can tear for
+                // a few seconds until lock is reached.
                 live_hold = live_hold.saturating_sub(1);
                 let locked = genlock && signal && lock_count >= LOCK_FRAMES && live_hold == 0;
                 source = if !hold_ok {

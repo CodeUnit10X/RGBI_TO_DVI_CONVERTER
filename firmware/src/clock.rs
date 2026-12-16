@@ -5,8 +5,7 @@
 //! shares, so only PLL_SYS changes. While it relocks, clk_sys runs from
 //! PLL_USB (126 MHz), passing through clk_ref (12 MHz) only for the
 //! register writes of each glitchless switch, so core 1 and the HDMI DMA
-//! keep feeding the output and the monitor keeps sync. Proven on a Feather
-//! with ../dvi_pll_test's `sys_clk_hop`.
+//! keep feeding the output and the monitor keeps sync.
 //!
 //! clk_peri runs from PLL_USB (main.rs's clock_config), so the EEPROM's I2C
 //! rate doesn't move with clk_sys. embassy-rp's own record of clk_sys

@@ -95,12 +95,11 @@ impl Actions {
         calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await
     }
 
-    /// Make `idx` the active profile when it is in another clock family (or
-    /// layout) than the active one, without a reboot: hold core 1 on black,
-    /// halt the capture, move clk_sys, reset the frame store for the new
-    /// layout, release core 1. The capture stays halted: the caller applies
-    /// its params and restarts it. False if any step failed; the caller
-    /// should then reboot into `idx`.
+    /// Switch live to a profile in another clock family or layout: hold core 1
+    /// on black, halt the capture, move clk_sys, reset the frame store and
+    /// release core 1. The capture stays halted until the caller applies its
+    /// params and restarts it. On false a step failed and the caller should
+    /// reboot into `idx`.
     pub async fn change_family(&mut self, idx: usize) -> bool {
         if !hdmi::hold().await {
             hdmi::release();
@@ -122,7 +121,8 @@ impl Actions {
         ok
     }
 
-    /// Live profile switch (clock and palette unchanged).
+    /// Make `idx` active with its default params. clk_sys and the layout must
+    /// already match it (see `change_family`).
     pub fn switch_live(&mut self, idx: usize) {
         profile::set_active(idx);
         hdmi::apply_profile();

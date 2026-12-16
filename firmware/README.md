@@ -14,7 +14,7 @@ doubled, EGA 350-line is shown 1:1, letterboxed.
 | IBM CGA | IBM CGA, Plantronics ColorPlus | 157.5 MHz |
 | EGA 200 | EGA card in 200-line modes | 157.5 MHz |
 | C128 80COL | Commodore 128 VDC | 176 MHz |
-| EGA 350 | EGA card in 350-line modes, 64 colours (rev2 only) | 178.8 MHz |
+| EGA 350 | EGA card in 350-line modes, 64 colors (rev2 only) | 178.8 MHz |
 
 Switching profiles never reboots: the HDMI clock is the same for every
 profile, and only clk_sys changes (src/clock.rs). With Auto detect on, the
@@ -48,7 +48,7 @@ latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit.
   detect). The last one used comes back at power-up.
 - **Update** reboots into the RP2350's USB bootloader for a new .uf2.
 
-**Factory reset:** hold the centre button while powering up and keep it
+**Factory reset:** hold the center button while powering up and keep it
 held for 3 seconds. Every slot is cleared and "Settings reset" shows once
 the picture is up.
 

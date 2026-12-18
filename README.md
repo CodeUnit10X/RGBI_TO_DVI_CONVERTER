@@ -6,7 +6,7 @@ wiring and your computer's video pinout before connecting anything.
 
 This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
 
-The firmware, schematics, and PCB files have not been publicly released yet.
+The source code, schematics, and PCB files have not been publicly released yet.
 
 ## 1. Introduction
 

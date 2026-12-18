@@ -10,10 +10,9 @@ cost and complexity of other options available.  The RP2350 was a good candidate
 At the start of the project the main hobbyist type converter out there is the RGBIToHDMI converter.  Its a great converter and has a very 
 complete feature set.  It provides a lot of great features and if you have alot of different systems it's a great choice.
 
-If you just want to convert standard CGA/EGA/Tandy video to 640x480 output to an HDMI monitor then my project is lower cost option, and
-should be building by any hobbyist (at least one version of the design).
+If you just want to convert standard CGA/EGA/Tandy video to 640x480 output to an HDMI monitor then this approach might be of interest.
 
-### 1.a Sopported modes
+### 1.a Supported modes
 
 The supported modes were driven first by the capabilities of the hardware design and secondly what I felt were most popular for vintage 
 gaming.  Of course I know this probably skips popular platforms, but if they can be added and supported by hardware; we can look at it.
@@ -55,7 +54,6 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 | Exact dot-clock sampling | clk_sys = 11 × source dot clock; one sample per dot, phase adjustable in 1/11-dot steps |
 | Automatic sync polarity | Sync pads are inverted in hardware when the source uses negative sync, so the PIO programs never change |
 | Genlock ("Low latency") | Output frame timing tracks the source; rows are read from the live capture |
-| EGA 350 double-buffered genlock | 527-line output frame (59.70 Hz) locked to the source; the display reads the newest complete buffer |
 | Auto-calibration | Finds the best sampling phase within a dot, and fixes a whole-dot error from 320-wide pixel pairing |
 | Live sync measurement | Lines per frame, line rate and frame rate, measured all the time on a second PIO block |
 | Auto-detect | Switches profile when the measured timing stops fitting the active one |
@@ -65,7 +63,6 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 | Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |
 | Factory reset | Hold the center button 3 s at power-up |
 | Firmware update | Menu → Update reboots into the RP2350 USB bootloader (BOOTSEL) |
-| Self-recovering output | A watchdog rebuilds the HSTX/DMA pipeline if it falls out of step |
 
 
 ## 2. Hardware

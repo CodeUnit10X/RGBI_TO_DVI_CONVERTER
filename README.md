@@ -1,24 +1,33 @@
+## Disclaimer
+
+This is an experimental hobby project, provided "as is", without warranty of any kind. Build and use it at your own risk. I am not
+responsible for damage to your computer, monitor, or other equipment, or for any injury or loss resulting from its use. Check your
+wiring and your computer's video pinout before connecting anything.
+
+This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
+
+The firmware, schematics, and PCB files have not been publicly released yet.
+
 ## 1. Introduction
 
 This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC (and other) type computers
-in the mid 80's to early 90's.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into DVI compatible 
-signal over a HDMI style connector. It should works with most DVI/HDMI monitors and TV's.
+in the mid 80's to early 90's.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into a DVI compatible 
+signal over an HDMI style connector. It should work with most DVI/HDMI monitors and TVs.
 
 The motivation for this project was to create a converter that would meet the needs of most people using vintage computers, at a lower
-cost and complexity of other options available.  The RP2350 was a good candidate for this based on low cost, and it's PIO and HSTX blocks.
+cost and complexity of other options available.  The RP2350 was a good candidate for this based on low cost, and its PIO and HSTX blocks.
 
-At the start of the project the main hobbyist type converter out there is the RGBIToHDMI converter.  Its a great converter and has a very 
-complete feature set.  It provides a lot of great features and if you have alot of different systems it's a great choice.
+At the start of the project the main hobbyist type converter out there was the RGBIToHDMI converter.  It's a great converter and has a very 
+complete feature set.  It provides a lot of great features and if you have a lot of different systems it's a great choice.
 
 If you just want to convert standard CGA/EGA/Tandy video to 640x480 output to an HDMI monitor then this approach might be of interest.
 
 ### 1.a Supported modes
 
 The supported modes were driven first by the capabilities of the hardware design and secondly what I felt were most popular for vintage 
-gaming.  Of course I know this probably skips popular platforms, but if they can be added and supported by hardware; we can look at it.
-That said I am mainly interested in Tandy 1000's and PC Clones (CGA/EGA).  So I was only able to test with those systems.  I took a stab
-at Plantronics and C128 as they were easy to add.  That said this is an experimental project, you assume all responsibility and liabilty 
-if you decide to build on of these things for your own experimentation. 
+gaming.  Of course I know this probably skips popular platforms, but if they can be added and supported by hardware, we can look at it.
+That said I am mainly interested in Tandy 1000s and PC clones (CGA/EGA).  So I was only able to test with those systems.  I took a stab
+at Plantronics and C128 as they were easy to add.  That said this is an experimental project; see the [Disclaimer](#disclaimer).
 
 | Mode | BIOS Mode # | Resolution | Colors | Notes |
 |---|---|---|---|---|
@@ -26,23 +35,23 @@ if you decide to build on of these things for your own experimentation.
 | Text 40x25  | 1h | | 16 | 8x8 character cell |
 | Text 80x25 | 2h || 2| 8x8 character cell|
 | Text 80x25  | 3h |  | 16 | 8x8 character cell|
-| Text 80x25| 7h|| Mono| 9x14 character cell|
+| Text 80x25| 7h|| Mono| 9x14 character cell, support TBD|
 | PCjr CGA| 8h | 160x200 | 16 | |
 | CGA| 4h | 320x200 | 4 | |
 | CGA| 5h| 320x200| 2||
 | PCjr/Tandy - CGA | 9h | 320x200 | 16 | 1000/1000A/1000SX/1000TX|
 | CGA | 6h | 640x200 | 2 | |
-| PCjr/Tandy 1000 - CGA | * | 640x200 | 4 | |
-| Tandy 1000 (II) | * | 640x200 | 16 | 1000 RL/RLX/SL/TL |
+| PCjr/Tandy 1000 - CGA | \* | 640x200 | 4 | |
+| Tandy 1000 (II) | \* | 640x200 | 16 | 1000 RL/RLX/SL/TL |
 | EGA| Dh| 320x200| 16||
 | EGA  | Eh  | 640 x 200 | 16 | |
 | EGA HI-Res| Fh| 640 x 350| 2 ||
 | EGA Hi-Res| 10h| 640 x 350| 16||
-| Plantronics ColorPlus | ** | 320x200, 640x200 | 16 / 4 |  <br/>|
-| Commodore 128 | ** | 640x200 | 16 (RGBI) |  |
+| Plantronics ColorPlus | \*\* | 320x200, 640x200 | 16 / 4 |  <br/>|
+| Commodore 128 | \*\* | 640x200 | 16 (RGBI) |  |
 
-* These modes do not have BIOS int 10h, they are used by writing directly to video memory.
-** Untested I don't own a Commodore/Plantronics.
+\* These modes do not have a BIOS int 10h mode number, they are used by writing directly to video memory.  
+\*\* Untested, I don't own a Commodore/Plantronics.
 
 Only TTL outputs are currently supported, there are no plans for composite outputs.
 
@@ -50,7 +59,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 
 | Feature | Summary |  
 |---|---|
-| Six source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, EGA 350-line (64 colours, rev2 only) |
+| Six source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, EGA 350-line (64 colours, v1.1 board only) |
 | Exact dot-clock sampling | clk_sys = 11 × source dot clock; one sample per dot, phase adjustable in 1/11-dot steps |
 | Automatic sync polarity | Sync pads are inverted in hardware when the source uses negative sync, so the PIO programs never change |
 | Genlock ("Low latency") | Output frame timing tracks the source; rows are read from the live capture |
@@ -59,7 +68,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 | Auto-detect | Switches profile when the measured timing stops fitting the active one |
 | Live profile switching | No reboot, even between clock families; the monitor keeps sync |
 | On-screen menu | 5-way switch; System, H/V position, Low latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit |
-| Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check | `menu.rs` |
+| Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check |
 | Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |
 | Factory reset | Hold the center button 3 s at power-up |
 | Firmware update | Menu → Update reboots into the RP2350 USB bootloader (BOOTSEL) |
@@ -67,89 +76,89 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 
 ## 2. Hardware
 
-There are two hardware designs, one based off the RP2350 reference design, and another carrier board intended for hobbyist.
+There are two hardware designs, one based on the RP2350 reference design, and another carrier board intended for hobbyists.
 
 ![PCBS](docs/images/latestpcbs.jpg)
 
 Both are functionally the same, with the exception that the carrier board style uses the RP2350 internal flash to store profiles and the 
-v1.1 design has a dedicated eeprom.
+v1.1 design has a dedicated EEPROM.
 
-The v1.1 pcb results in a smaller footprint, as you don't have to make room in the enclosure for the feather board.
+The v1.1 PCB results in a smaller footprint, as you don't have to make room in the enclosure for the Feather board.
 
-A few notes on the designs; the v1.1 design the first one I did.  It is not really buildable by hobbyist even with a relow station, I'm sure 
-some pros could do it but that wasnt the target.  I also cannot provide them as populated board, as they haven't undergone FCC 15b certs).  If
-there was alot of interest I might be willing to pursue the certication.  It's not exactly cheap, so pretty unlikely.  
+A few notes on the designs; the v1.1 design was the first one I did.  It is not really buildable by hobbyists even with a reflow station, I'm sure 
+some pros could do it but that wasn't the target.  I also cannot provide them as populated boards, as they haven't undergone FCC 15b certification.  If
+there was a lot of interest I might be willing to pursue the certification.  It's not exactly cheap, so pretty unlikely.  
 
-Hence the carrier board version, as I thought it would a shame todo all this work and not be able to share to hobbyist and experimenters and the 
+Hence the carrier board version, as I thought it would be a shame to do all this work and not be able to share it with hobbyists and experimenters and the 
 like.
 
-There are few options for the daughter board (the board being carried, whatever), Waveshare makes a nice DVI board with an RP2350A, Adafruit makes
-some socks and cowbells that require a pico 2.  Adafruit also makes a nice featherboard(Product ID.  6000) with a HSTX port.  It's a little bit more expensive as it
-requires a fpc cable, and hdmi connector.  The fpc cable and seperate hdmi connector give us a lot of flexibility in the placement of the hdmi connector.  This allows
-us to make several enclosure versions etc.  The feather board also comes in a psram option as well, which might a have a use at a later date.
+There are a few options for the daughter board (the board being carried, whatever), Waveshare makes a nice DVI board with an RP2350A, Adafruit makes
+some socks and cowbells that require a Pico 2.  Adafruit also makes a nice Feather board (Product ID 6000) with an HSTX port.  It's a little bit more expensive as it
+requires an FPC cable and HDMI connector.  The FPC cable and separate HDMI connector give us a lot of flexibility in the placement of the HDMI connector.  This allows
+us to make several enclosure versions etc.  The Feather board also comes in a PSRAM option, which might have a use at a later date.
 
 The Waveshare board is cheaper if you order directly from them but after shipping and transit times from China, I don't think you save any money.  Anyway Adafruit is
-US based has good prices and usually stock.  So I designed the carrier board around getting as many parts as possible sourced through them and the rest can be found on
-amazon.  Of course Digikey and Mouser as well.  
+US based, has good prices and usually stock.  So I designed the carrier board around getting as many parts as possible sourced through them and the rest can be found on
+Amazon.  Of course Digikey and Mouser as well.  
 
 ![KITPARTS](docs/images/kitparts.jpg)
 
-Above you see the parts you'll need sans adafruit feather board/fpc/hdmi adapter.  
+Above you see the parts you'll need sans Adafruit Feather board/FPC/HDMI adapter.  
 
 
 | Ref | Qty | Part | Source |
 |---|---|---|---|
-| J1 | 1 | 2x5 2.54 mm shrouded (keyed) box header, right angle | Digikey, Mouser, Amazone |
-| R1-R8 | 8 | 220R 5% 1/4 W axial | Adafruit #2780 (pack of 25) Ceramic are fine |
+| J1 | 1 | 2x5 2.54 mm shrouded (keyed) box header, right angle | Digikey, Mouser, Amazon |
+| R1-R8 | 8 | 220R 5% 1/4 W axial | Adafruit #2780 (pack of 25) Ceramic is fine |
 | RN1 | 1 | 10k x 8 bussed resistor network, SIP-9. Pin 1 (dot) = common = GND. | Amazon has these,  Bourns 4609X-101-103LF from Digi-Key or Mouser. |
 | U1 | 1 | SN74LVC245AN (TI, DIP-20). DIR (pin 1) is tied to 3.3 V for A to B, and ~OE (pin 19) to GND. | Adafruit #735, "74LVC245 - Breadboard Friendly 8-bit Logic Level Shifter" |
 | (U1 socket) | 1 | 20-pin 0.3" IC socket | Adafruit #2204 (pack of 3) optional |
 | C1 | 1 | 100 nF ceramic, 5 mm pitch | Adafruit #753 (pack of 10) |
 | SW1 | 1 | 5-way navigation switch, through-hole (Alps SKQUCAA010 type) | Adafruit #504, "Thru-hole 5-way Navigation switch", also Amazon |
 | A1 | 1 | 1x16 + 1x12 female headers, 2.54 mm (Feather sockets) | Adafruit #2886, "Header Kit for Feather - 12-pin and 16-pin Female Header Set" |
-| Feather RP2350 with HSTX port | Adafruit #6000 (no PSRAM) or #6130 (8 MB PSRAM) |
-| 22-pin FPC to DVI adapter | Adafruit #6055, "Adafruit RP2350 22-pin FPC HSTX to DVI Adapter for HDMI Displays" |
-| 22-pin 0.5 mm FPC cable | Adafruit #6034 (5 cm), #6035 (10 cm) or #6036 (20 cm) |
+| (A1 module) | 1 | Feather RP2350 with HSTX port | Adafruit #6000 (no PSRAM) or #6130 (8 MB PSRAM) |
+| - | 1 | 22-pin FPC to DVI adapter | Adafruit #6055, "Adafruit RP2350 22-pin FPC HSTX to DVI Adapter for HDMI Displays" |
+| - | 1 | 22-pin 0.5 mm FPC cable | Adafruit #6034 (5 cm), #6035 (10 cm) or #6036 (20 cm) |
 
 
 ### 2.a Cables
 
-Since RGBI is a standard DB-9(or DE-9 if you want to be picky) I decided to use standard old coms cable pin out like those found the computers of yesteryear.  These cables are cheap of
-amazon and also very easy to make with crimp cables kits.  This allows some flexibility in making custom lengths etc, allthough obviously I wouldn't make it to long.
+Since RGBI is a standard DB-9 (or DE-9 if you want to be picky) I decided to use a standard old COM cable pinout like those found on the computers of yesteryear.  These cables are cheap on
+Amazon and also very easy to make with crimp cable kits.  This allows some flexibility in making custom lengths etc, although obviously I wouldn't make it too long.
 
 ![CABLES](docs/images/cables.jpg)
 
 ## Mechanical
 
-I'll provide some example 3d printable enclosures.  Their not beatiful but they work.
+I'll provide some example 3D printable enclosures.  They're not beautiful but they work.
 
 ![PCBS](docs/images/latestenc.jpg)
 
-The v1.1 version measures approximately 75mmx55mmx20mm, the later version 75mmx65mmx40mm.  The latter is with the feather board socketed
-on the carrier board so its removable.
+The v1.1 version measures approximately 75mmx55mmx20mm, the carrier board version 75mmx65mmx40mm.  The latter is with the Feather board socketed
+on the carrier board so it's removable.
 
-So there are many 5 way switches that will have the proper footprint for the carrier board, and their all a little different.  So there is a key you can print out to determine the size
-of the opening on the joystick.  The joystick is intended to press onto the switch and fit snuggly.  you shouldnt have to man handled it, but if its to loose it wont give you nice positive
-acutations of the switch.  So print the key test fit it and then print a joystick.
+So there are many 5 way switches that will have the proper footprint for the carrier board, and they're all a little different.  So there is a key you can print out to determine the size
+of the opening on the joystick.  The joystick is intended to press onto the switch and fit snugly.  You shouldn't have to manhandle it, but if it's too loose it won't give you nice positive
+actuations of the switch.  So print the key, test fit it and then print a joystick.
 
 ## Status
 
 v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors.
 Carrier board version is complete along with firmware same as above.
 
-## Availability 
+## Availability
 
-I have a bunch of Carrier board pcb's I might make avaiable if people are interested, I need to check some FCC rules pertaining to this.
+I have a bunch of Carrier board PCBs I might make available if people are interested.  I need to check some FCC rules pertaining to this.
 
-I could make v1.1 PCB's available if there is enough interest, this would require assembly and this board isn't really 
-practical for hand soldering even with a hot air rework station unless your a pro.  Selling complete boards is a bit more
-of an issue as it would require FCC 15b certification, to sell legally.  That can be a bit expensive process.  If there
+I could make v1.1 PCBs available if there is enough interest.  This would require assembly and this board isn't really 
+practical for hand soldering even with a hot air rework station unless you're a pro.  Selling complete boards is a bit more
+of an issue as it would require FCC 15b certification to sell legally.  That can be a bit of an expensive process.  If there
 was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
 
 
 ## Software
 
-The system is controlled via the on screen display.  
+The system is controlled via the on-screen display.  
 
 Depress the joystick to enable the OSD.  Navigate menu items with up and down stick movement.  Make adjustments with the 
 left and right stick movements.
@@ -159,15 +168,15 @@ To enter the Info submenu depress the joystick while that menu item is selected.
 - **System** menu item allows the selection of several presets, EGA 200, EGA 350, Tandy 1/2, IBM CGA, C128.  Right and left 
   to select, push to enable.
 - **H position** Shifts horizontal capture left or right
-- **V position** Shifts vertical capture left or right
-- **Low Latency** enables genlock for lossless conversion
-- **Auto detect** enables auto detection of mode changes.  This is useful for example when you start a game on a dos system it will generally change modes
-- **Calibrate Now** force calibration of the signal
-- **Load <N>**  Allows you to toggle through saved slots
+- **V position** Shifts vertical capture up or down
+- **Low Latency** Enables genlock for lossless conversion
+- **Auto detect** Enables auto detection of mode changes.  This is useful for example when you start a game on a DOS system, as it will generally change modes
+- **Calibrate Now** Force calibration of the signal
+- **Load \<N\>**  Allows you to toggle through saved slots
 - **Save** Save the current settings to a slot
 - **Info** Display diagnostic info
-- **Restart(update)** reboots the MCU into update mode so new firmware can be loaded.  This is the same as depressing bootsel at power on.
-- **Exit** Exit the osd menu
+- **Restart (update)** Reboots the MCU into update mode so new firmware can be loaded.  This is the same as pressing BOOTSEL at power on.
+- **Exit** Exit the OSD menu
 
 ![OSD1](docs/images/osd1.jpg)
 ![OSD2](docs/images/osd2.jpg)
@@ -175,12 +184,12 @@ To enter the Info submenu depress the joystick while that menu item is selected.
 ![OSD4](docs/images/osd4.jpg)
 
 
-## Misc Screen shots
+## Misc Screenshots
 ![GAME1](docs/images/screen.jpg)
 ![GAME1](docs/images/kq5.jpg)
 
 
 
-## Known issues limitations
+## Known issues and limitations
 
-
+TBD

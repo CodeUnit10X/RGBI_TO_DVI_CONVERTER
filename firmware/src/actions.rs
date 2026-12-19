@@ -38,10 +38,6 @@ impl Actions {
         self.last.unwrap_or(0)
     }
 
-    pub fn last_slot(&self) -> Option<usize> {
-        self.last
-    }
-
     /// Apply a saved record live.
     pub fn load_live(&mut self, r: &Record) {
         profile::set_active(r.profile_id as usize);

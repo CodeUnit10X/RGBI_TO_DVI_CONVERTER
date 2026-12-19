@@ -7,16 +7,18 @@
 //! it (Tandy Video I and II, IBM CGA and an EGA card in 200-line modes all run
 //! 262 lines at 15.70 kHz), so while the active profile fits, nothing changes.
 //!
-//! When the source hasn't fit for `HOLD`, `pick` chooses a profile that does.
-//! That is on top of the 8 frames sync.rs needs to call a line count stable,
-//! so brief mode-set glitches don't trigger a switch. A source that nothing
-//! fits is left alone. The target always fits what was measured, so the switch
-//! can't loop.
+//! When the source hasn't fit for `HOLD`, `pick` chooses a profile that does,
+//! with its default settings. `HOLD` is on top of the 8 frames sync.rs needs to
+//! call a line count stable, so brief mode-set glitches don't trigger a switch.
+//! A source that nothing fits is left alone. The target always fits what was
+//! measured, so the switch can't loop.
+//!
+//! Save slots are never loaded or changed here: that is the user's choice,
+//! from the menu.
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use embassy_time::{Duration, Instant};
 use crate::profile::{Profile, PROFILES};
-use crate::save::Record;
 use crate::sync;
 
 /// The menu's "Auto detect" setting.
@@ -27,11 +29,6 @@ pub static ANNOUNCE: AtomicBool = AtomicBool::new(false);
 
 /// How long the source must keep not fitting before switching.
 const HOLD: Duration = Duration::from_millis(1000);
-
-pub struct Target {
-    pub profile: usize,
-    pub slot: Option<usize>,
-}
 
 /// Whether `p` fits a source with `lines` per frame at `line_hz`. Lines match
 /// within 1, since some profile counts are nominal (EGA 350's 366 could really
@@ -61,14 +58,9 @@ impl Detector {
         self.since = None;
     }
 
-    /// Call regularly (the UI tick). Returns where to switch once the source
-    /// has not fit the active profile for `HOLD`.
-    pub fn poll(
-        &mut self,
-        active: usize,
-        records: &[Option<Record>],
-        last_slot: Option<usize>,
-    ) -> Option<Target> {
+    /// Call regularly (the UI tick). Returns the profile to switch to once
+    /// the source has not fit the active one for `HOLD`.
+    pub fn poll(&mut self, active: usize) -> Option<usize> {
         let lines = sync::LINES.load(Relaxed);
         let hz = sync::LINE_HZ.load(Relaxed);
         if !ENABLED.load(Relaxed) || lines == 0 || fits(&PROFILES[active], lines, hz) {
@@ -81,39 +73,17 @@ impl Detector {
             return None;
         }
         self.since = None;
-        pick(active, lines, hz, records, last_slot)
+        pick(active, lines, hz)
     }
 }
 
-/// The best fitting target, ranked by: a saved slot over bare defaults (it
-/// carries the user's offsets), the most recently used slot, the active
-/// profile's own card, an exact line count, then table / slot order.
-fn pick(
-    active: usize,
-    lines: u32,
-    hz: u32,
-    records: &[Option<Record>],
-    last_slot: Option<usize>,
-) -> Option<Target> {
+/// The best fitting profile, ranked by: the active profile's own card, an
+/// exact line count, then table order.
+fn pick(active: usize, lines: u32, hz: u32) -> Option<usize> {
     let card = PROFILES[active].card;
-    let rank = |profile: usize, slot: Option<usize>| {
-        let p = &PROFILES[profile];
-        (
-            slot.is_some(),
-            slot.is_some() && slot == last_slot,
-            p.card == card,
-            p.lines == lines,
-        )
-    };
-    let slots = records.iter().enumerate().filter_map(|(i, r)| {
-        let r = (*r)?;
-        Some(Target { profile: r.profile_id as usize, slot: Some(i) })
-    });
-    let bare = (0..PROFILES.len()).map(|profile| Target { profile, slot: None });
     // max_by_key keeps the last of equals; rev() so earlier entries win ties.
-    let all: heapless::Vec<Target, 32> = slots.chain(bare).collect();
-    all.into_iter()
+    (0..PROFILES.len())
         .rev()
-        .filter(|t| fits(&PROFILES[t.profile], lines, hz))
-        .max_by_key(|t| rank(t.profile, t.slot))
+        .filter(|&i| fits(&PROFILES[i], lines, hz))
+        .max_by_key(|&i| (PROFILES[i].card == card, PROFILES[i].lines == lines))
 }

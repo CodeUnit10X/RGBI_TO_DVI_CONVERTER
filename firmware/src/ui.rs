@@ -55,28 +55,18 @@ async fn save_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     menu.say(if ok { "Saved" } else { "Save failed" });
 }
 
-/// Switch where auto-detect says, then say so in a banner. Live across
-/// clock families too; only a fallback reboot shows the banner on the next
-/// boot instead.
-async fn auto_switch(a: &mut Actions, menu: &mut Menu, t: autodetect::Target) {
-    let rec = t.slot.and_then(|i| a.record(i));
-    if let Some(i) = t.slot {
-        if a.last_slot() != Some(i) {
-            a.remember_slot(i).await; // power-up starts here next time
-        }
-    }
-    prepare_switch(a, menu, t.profile, t.slot.filter(|_| rec.is_some()), true).await;
-    match &rec {
-        Some(r) => a.load_live(r),
-        None => a.switch_live(t.profile),
-    }
-    // A slot saved with auto-detect off mustn't turn it off by being picked.
-    autodetect::ENABLED.store(true, Ordering::Relaxed);
+/// Switch to the profile auto-detect picked, with its defaults, then say so
+/// in a banner. Save slots, including the power-up one, are left alone. Live
+/// across clock families too; only a fallback reboot shows the banner on the
+/// next boot instead.
+async fn auto_switch(a: &mut Actions, menu: &mut Menu, idx: usize) {
+    prepare_switch(a, menu, idx, None, true).await;
+    a.switch_live(idx);
     // The new mode may use the other VSYNC polarity (EGA 350 vs 200).
     a.redetect().await;
-    menu.set_system(t.profile, a.params);
+    menu.set_system(idx, a.params);
     run_calibration(a, menu).await;
-    menu.banner(t.profile);
+    menu.banner(idx);
 }
 
 async fn run_calibration(a: &mut Actions, menu: &mut Menu) {
@@ -160,8 +150,8 @@ pub async fn ui_task(mut a: Actions) -> ! {
         if menu.open {
             detector.reset();
             banner_until = None;
-        } else if let Some(t) = detector.poll(profile::active_index(), &a.records, a.last_slot()) {
-            auto_switch(&mut a, &mut menu, t).await;
+        } else if let Some(idx) = detector.poll(profile::active_index()) {
+            auto_switch(&mut a, &mut menu, idx).await;
             banner_until = Some(Instant::now() + BANNER);
         }
         if banner_until.is_some_and(|t| Instant::now() >= t) {

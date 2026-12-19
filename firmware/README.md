@@ -34,6 +34,25 @@ The version shown on the Info page comes from `git describe` against `v*`
 tags: `v2.0.0` on the tag, `v2.0.0+3` three commits past it, `*` for
 uncommitted changes.
 
+## Cable
+
+The RGBI cable runs from the computer's DE-9 to the board's 2x5 header. With a
+ribbon cable and crimp-on connectors, DE-9 pins 1, 6, 2, 7, 3, 8, 4, 9, 5 land on
+header pins 1 to 9 in that order.
+
+> **WARNING: Tandy 1000, 1000A and 1000HD owners: clip pin 7 before
+> connecting.** These three models put +12 V on pin 7 of the RGBI connector,
+> which will damage the converter (rev2 and kit). With the cable unplugged, cut pin 7
+> off the DE-9 plug that goes into the computer, flush with the plastic. Or cut
+> wire 4 of the ribbon, counting from the pin 1 edge (usually the red stripe).
+> Then check with a meter that DE-9 pin 7 no longer connects to header pin 4.
+
+Those machines send no video on pin 7, so nothing is lost. The clipped cable also
+works for the other Tandys and CGA, but not for EGA, which needs pin 7 for part of
+its color. The Tandy 1000 SX and TX don't need clipping: their pin 7 carries a
+copy of green. If you aren't sure about a machine, clip the pin, or measure pin 7
+against the connector shell first.
+
 ## Using it
 
 The 5-way switch opens the menu: System, H position, V position, Low

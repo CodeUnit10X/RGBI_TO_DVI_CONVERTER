@@ -8,6 +8,9 @@ This is not a finished commercial product and has not been tested or certified f
 
 The source code, schematics, and PCB files have not been publicly released yet.
 
+> **WARNING: Tandy 1000, 1000A and 1000HD owners:** these computers put +12 V on pin 7 of the RGBI connector, which will damage the
+> v1.1 PCB and the carrier board. Clip pin 7 on your cable before connecting, see [Cables](#2a-cables).
+
 ## 1. Introduction
 
 This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC (and other) type computers
@@ -35,7 +38,8 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 | Text 40x25  | 1h | | 16 | 8x8 character cell |
 | Text 80x25 | 2h || 2| 8x8 character cell|
 | Text 80x25  | 3h |  | 16 | 8x8 character cell|
-| Text 80x25| 7h|| Mono| 9x14 character cell, support TBD|
+| Text 40x25  | 0h, 1h | 320x350 | 16 | EGA card on a 350-line monitor, 8x14 character cell. v1.1 PCB and carrier board |
+| Text 80x25| 7h| 720x350 | Mono| MDA/Hercules, 9x14 character cell, output as 720x480. v1.1 PCB and carrier board. \*\*\* |
 | PCjr CGA| 8h | 160x200 | 16 | |
 | CGA| 4h | 320x200 | 4 | |
 | CGA| 5h| 320x200| 2||
@@ -51,7 +55,8 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 | Commodore 128 | \*\* | 640x200 | 16 (RGBI) |  |
 
 \* These modes do not have a BIOS int 10h mode number, they are used by writing directly to video memory.  
-\*\* Untested, I don't own a Commodore/Plantronics.
+\*\* Untested, I don't own a Commodore/Plantronics.  
+\*\*\* Tested only with an EGA card set to its mono mode, not with a real MDA or Hercules card.  Hercules graphics are untested.
 
 Only TTL outputs are currently supported, there are no plans for composite outputs.
 
@@ -59,14 +64,14 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 
 | Feature | Summary |  
 |---|---|
-| Six source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, EGA 350-line (64 colours, v1.1 board only) |
+| Eight source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, and on the v1.1 PCB and carrier board only: EGA 350-line (64 colours), EGA 350-line 40-column text, MDA/Hercules |
 | Exact dot-clock sampling | clk_sys = 11 × source dot clock; one sample per dot, phase adjustable in 1/11-dot steps |
 | Automatic sync polarity | Sync pads are inverted in hardware when the source uses negative sync, so the PIO programs never change |
 | Genlock ("Low latency") | Output frame timing tracks the source; rows are read from the live capture |
 | Auto-calibration | Finds the best sampling phase within a dot, and fixes a whole-dot error from 320-wide pixel pairing |
 | Live sync measurement | Lines per frame, line rate and frame rate, measured all the time on a second PIO block |
 | Auto-detect | Switches profile when the measured timing stops fitting the active one |
-| Live profile switching | No reboot, even between clock families; the monitor keeps sync |
+| Live profile switching | No reboot, even between clock families; the monitor keeps sync. The exception is MDA/Hercules: switching to or from it restarts the converter |
 | On-screen menu | 5-way switch; System, H/V position, Low latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit |
 | Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check |
 | Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |
@@ -126,6 +131,24 @@ Above you see the parts you'll need sans Adafruit Feather board/FPC/HDMI adapter
 Since RGBI is a standard DB-9 (or DE-9 if you want to be picky) I decided to use a standard old COM cable pinout like those found on the computers of yesteryear.  These cables are cheap on
 Amazon and also very easy to make with crimp cable kits.  This allows some flexibility in making custom lengths etc, although obviously I wouldn't make it too long.
 
+> **WARNING: Tandy 1000, 1000A and 1000HD owners: clip pin 7 before connecting.** These three models put +12 V on pin 7 of the RGBI
+> connector, which will damage the converter (v1.1 PCB and carrier board). With the cable unplugged, cut pin 7 off the DE-9 plug that
+> goes into the computer, flush with the plastic. Then check with a meter that DE-9 pin 7 no longer connects to pin 4 of the
+> converter's 2x5 header.
+
+Those machines send no video on pin 7, so nothing is lost. The clipped cable also works for every other source except EGA, which needs
+pin 7 for part of its color.
+
+**Unless your machine is listed here, clip pin 7, or measure it against the connector shell first.** Other computers, especially ones
+with built-in video, may put power on it too. According to their documentation, these don't need clipping:
+
+- Tandy 1000 EX, HX, SX, TX, SL and RL (a copy of green)
+- IBM CGA card (unused)
+- IBM PCjr with IBM's own color display cable (not wired). Check a homemade or third-party cable with a meter, and never wire one from
+  the PCjr's TV connector, which carries +12 V.
+- Commodore 128 (monochrome video, about 2 V)
+- EGA cards (secondary blue; don't clip)
+
 ![CABLES](docs/images/cables.jpg)
 
 ## Mechanical
@@ -143,7 +166,7 @@ actuations of the switch.  So print the key, test fit it and then print a joysti
 
 ## Status
 
-v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors.
+v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors and MDA/Hercules mono text.
 Carrier board version is complete along with firmware same as above.
 
 ## Availability
@@ -165,7 +188,7 @@ left and right stick movements.
 
 To enter the Info submenu depress the joystick while that menu item is selected.
 
-- **System** menu item allows the selection of several presets, EGA 200, EGA 350, Tandy 1/2, IBM CGA, C128.  Right and left 
+- **System** menu item allows the selection of several presets, EGA 200, EGA 350, EGA 350 40C (40-column text), MDA/HERC, Tandy 1/2, IBM CGA, C128.  Right and left 
   to select, push to enable.
 - **H position** Shifts horizontal capture left or right
 - **V position** Shifts vertical capture up or down

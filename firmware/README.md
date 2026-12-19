@@ -48,10 +48,23 @@ header pins 1 to 9 in that order.
 > Then check with a meter that DE-9 pin 7 no longer connects to header pin 4.
 
 Those machines send no video on pin 7, so nothing is lost. The clipped cable also
-works for the other Tandys and CGA, but not for EGA, which needs pin 7 for part of
-its color. The Tandy 1000 SX and TX don't need clipping: their pin 7 carries a
-copy of green. If you aren't sure about a machine, clip the pin, or measure pin 7
-against the connector shell first.
+works for every other source except EGA, which needs pin 7 for part of its color.
+
+**Unless your machine is listed here, clip pin 7, or measure it against the
+connector shell first.** Other computers, especially ones with built-in video,
+may put power on it too. According to their documentation, these don't need
+clipping:
+
+- Tandy 1000 EX, HX, SX, TX, SL and RL (a copy of green)
+- IBM CGA card (unused)
+- IBM PCjr with IBM's own color display cable (not wired). Check a homemade or
+  third-party cable with a meter, and never wire one from the PCjr's TV
+  connector, which carries +12 V.
+- Commodore 128 (monochrome video, about 2 V)
+- EGA cards (secondary blue; don't clip)
+
+Some CGA clones put composite video on pin 7. It's low voltage, but Auto detect
+may take the card for EGA. If it does, pick IBM CGA under System.
 
 ## Using it
 

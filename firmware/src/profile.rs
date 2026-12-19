@@ -293,9 +293,10 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
     // positive VSYNC, plain RGBI with pin 6 as intensity), so this is IBM CGA's
     // timing with the EGA card's own picture position. A separate entry also
     // keeps auto-detect on EGA profiles when the card changes mode.
-    // hdelay_dots and vskip are exact on a real EGA card in modes 0Dh and 0Eh
-    // (1-dot border screen, Info Edges L200 R200). The CGA-compatible modes 4
-    // and 5 start 7 dots later (exact at 189): use a slot with H -7 for those.
+    // hdelay_dots and vskip are exact on a real EGA card in mode 0Dh, which most
+    // 200-line EGA games use. Modes 4 and 5 start at the same dot. The 640-wide
+    // ones (6 and 0Eh) start 7 dots earlier and a line lower: use a slot with
+    // H +7, V -1 for those. See docs/sync-captures.md.
     Profile {
         name: "EGA 200",
         card: Card::Ega,
@@ -314,8 +315,8 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         lines: 262,
         active_lines: 200,
         border: 20,
-        hdelay_dots: 182,
-        vskip: 17,
+        hdelay_dots: 189,
+        vskip: 15,
         palette: Palette::Cga,
         genlock: true,
         layout: RGBI4,

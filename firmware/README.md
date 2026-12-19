@@ -59,7 +59,7 @@ the picture is up.
   dots apart), so no single profile default is exact for every mode. Each
   default sits in the middle of the measured range. For a mode that loses a
   column, save a slot with its own H position. On an EGA card the
-  CGA-compatible modes 4 and 5 need H −7 against EGA 200's default. Tandy
+  640-wide modes 6 and 0Eh need H +7, V −1 against EGA 200's default. Tandy
   modes 8 and 9 can also move a few dots between mode sets.
 - **EGA 350 can tear while calibrating.** Calibration holds one of EGA
   350's two frame buffers. Harmless, and the menu is open at the time.

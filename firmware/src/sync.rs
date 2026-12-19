@@ -17,19 +17,60 @@
 //!   VSYNC (the frame split in two). A real mode change (a new stable count)
 //!   is not counted.
 //! - `LINE_HZ`, `FRAME_MHZ`: rates averaged over about a second.
+//! - `phase()`, `LEAD_NS`: how long VSYNC's leading edge comes before HSYNC's,
+//!   from PIO1 SM1. It tells some video hardware apart: see `Phase`.
+//! - `secondary()`: whether EGA's secondary blue (B') carries its own video, from
+//!   PIO1 SM2. Only on boards that wire it (`board::HAS_EGA`).
 
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use embassy_rp::pac;
 use embassy_rp::peripherals::PIO1;
 use embassy_rp::pio::program::pio_asm;
-use embassy_rp::pio::{Common, Config, FifoJoin, StateMachine};
+use embassy_rp::pio::{Common, Config, FifoJoin, ShiftConfig, ShiftDirection, StateMachine};
 use embassy_time::{Duration, Instant, WithTimeout};
+use crate::board::{HAS_EGA, PIN_BASE};
 use crate::capture::{PIN_HSYNC, PIN_VSYNC};
 
 pub static LINES: AtomicU32 = AtomicU32::new(0);
 pub static ERRORS: AtomicU32 = AtomicU32::new(0);
 pub static LINE_HZ: AtomicU32 = AtomicU32::new(0);
 pub static FRAME_MHZ: AtomicU32 = AtomicU32::new(0);
+/// Time from VSYNC's leading edge to HSYNC being asserted, in ns (0 if HSYNC
+/// already is). Only meaningful while `phase()` is known or `LINES` is not 0.
+pub static LEAD_NS: AtomicU32 = AtomicU32::new(0);
+static PHASE: AtomicU32 = AtomicU32::new(0);
+
+/// Where VSYNC starts relative to HSYNC. Logic analyzer traces: 1.2-2.2 us
+/// before it on a Tandy 1000 SX and TX (Video I), within 8 ns of it on a 1000
+/// RL (Video II) and on an EGA card in modes 4, 6, 0Dh and 0Eh. One machine of
+/// each was measured; see docs/sync-captures.md.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    /// VSYNC starts clearly before HSYNC.
+    Early = 1,
+    /// VSYNC starts with HSYNC (or during it).
+    Together = 2,
+}
+
+impl Phase {
+    /// The gap between the ranges, and anything longer, is neither.
+    fn from_lead(ns: u32) -> Option<Self> {
+        match ns {
+            0..=200 => Some(Self::Together),
+            800..=4000 => Some(Self::Early),
+            _ => None,
+        }
+    }
+}
+
+/// The stable sync phase, or `None` if unknown.
+pub fn phase() -> Option<Phase> {
+    match PHASE.load(Relaxed) {
+        1 => Some(Phase::Early),
+        2 => Some(Phase::Together),
+        _ => None,
+    }
+}
 
 /// Bumped whenever something disturbs the sync inputs on purpose (polarity
 /// detection flips the pad inversion, which can fake an edge). The next few
@@ -42,6 +83,22 @@ pub fn disturb() {
 
 /// Frames with the same count before it is taken as the line count.
 const STABLE_RUN: u32 = 8;
+static SECONDARY: AtomicBool = AtomicBool::new(false);
+
+/// B' has been on without green since the signal appeared (or since the last
+/// polarity check). True says EGA; false says nothing, as an EGA card only
+/// drives it for some colors. B' together with green doesn't count: a Tandy
+/// 1000 SX puts green on that pin (docs/sync-captures.md).
+pub fn secondary() -> bool {
+    SECONDARY.load(Relaxed)
+}
+
+/// Lines per frame with B' on without green for the frame to count, and how many such
+/// frames in a row it takes. The FIFO holds at most 8 lines per frame.
+const SECONDARY_LINES: u32 = 4;
+const SECONDARY_RUN: u32 = 30;
+/// Frames with the same sync phase before it is believed (half a second).
+const PHASE_RUN: u32 = 30;
 /// Counts to ignore after a disturbance or signal loss: more than the joined
 /// RX FIFO holds (8), so every count from before it is flushed.
 const SETTLE: u32 = 10;
@@ -53,10 +110,17 @@ const WINDOW_US: u64 = 1_000_000;
 pub struct SyncCounter {
     _common: Common<'static, PIO1>,
     sm: StateMachine<'static, PIO1, 0>,
+    lead: StateMachine<'static, PIO1, 1>,
+    second: StateMachine<'static, PIO1, 2>,
 }
 
 impl SyncCounter {
-    pub fn new(mut common: Common<'static, PIO1>, mut sm: StateMachine<'static, PIO1, 0>) -> Self {
+    pub fn new(
+        mut common: Common<'static, PIO1>,
+        mut sm: StateMachine<'static, PIO1, 0>,
+        mut lead: StateMachine<'static, PIO1, 1>,
+        mut second: StateMachine<'static, PIO1, 2>,
+    ) -> Self {
         // X counts down from all-ones, one per HSYNC edge; ~X is the count.
         // "pin 0" is HSYNC (IN base) and the JMP pin is VSYNC. A frame ends
         // at the first edge seen with VSYNC asserted after it was deasserted;
@@ -92,8 +156,96 @@ impl SyncCounter {
         let regs = pac::PIO1.sm(0);
         regs.pinctrl().modify(|w| w.set_in_base(PIN_HSYNC as u8));
         regs.execctrl().modify(|w| w.set_jmp_pin(PIN_VSYNC as u8));
+
+        // SM1 times VSYNC's leading edge to HSYNC asserted, 2 clocks per
+        // count. "pin 0" is VSYNC and the JMP pin is HSYNC. The low bit of
+        // each word is VSYNC a little later, which is 0 if the edge was only
+        // a spike (HSYNC edges can couple short ones onto VSYNC).
+        let prg = pio_asm!(
+            "    wait 0 pin 0",
+            "    wait 1 pin 0",         // VSYNC leading edge
+            "    mov x, ~null",
+            "count:",
+            "    jmp pin done",         // HSYNC asserted
+            "    jmp x-- count",
+            "done:",
+            "    mov isr, ~x",
+            "    nop [31]",
+            "    in pins, 1",
+            "    push noblock",
+        );
+        let loaded = common.load_program(&prg.program);
+        let mut cfg = Config::default();
+        cfg.use_program(&loaded, &[]);
+        cfg.fifo_join = FifoJoin::RxOnly;
+        cfg.shift_in = ShiftConfig {
+            threshold: 32,
+            direction: ShiftDirection::Left,
+            auto_fill: false,
+        };
+        lead.set_config(&cfg);
+        let regs = pac::PIO1.sm(1);
+        regs.pinctrl().modify(|w| w.set_in_base(PIN_VSYNC as u8));
+        regs.execctrl().modify(|w| w.set_jmp_pin(PIN_HSYNC as u8));
+
+        // SM2 looks for B' high while green is low, because a Tandy 1000 SX puts
+        // green on the same pin. Once per line at most, it pushes the pins 16
+        // clocks (1.5 dots, so between dot edges) after it first sees that;
+        // `take_second` checks they still show it. B' must have been low since
+        // HSYNC, so an input stuck high doesn't count. From "pin 0": green,
+        // blue, I, B', R', HSYNC. The JMP pin is green.
+        let prg = pio_asm!(
+            "    wait 0 pin 5",
+            "    wait 1 pin 5 [31]",    // into HSYNC, where video is black
+            "    wait 0 pin 3",
+            "hunt:",
+            "    wait 1 pin 3",
+            "    jmp pin hunt",         // green too: keep looking
+            "    nop [13]",
+            "    jmp pin hunt",
+            "    in pins, 4",
+            "    push noblock",
+        );
+        let loaded = common.load_program(&prg.program);
+        let mut cfg = Config::default();
+        cfg.use_program(&loaded, &[]);
+        cfg.fifo_join = FifoJoin::RxOnly;
+        cfg.shift_in = ShiftConfig {
+            threshold: 32,
+            direction: ShiftDirection::Left,
+            auto_fill: false,
+        };
+        second.set_config(&cfg);
+        let green = (PIN_BASE + 1) as u8; // board::capture_pins
+        let regs = pac::PIO1.sm(2);
+        regs.pinctrl().modify(|w| w.set_in_base(green));
+        regs.execctrl().modify(|w| w.set_jmp_pin(green));
+
         sm.set_enable(true);
-        Self { _common: common, sm }
+        lead.set_enable(true);
+        second.set_enable(HAS_EGA); // without EGA inputs that pin is a sync
+        Self { _common: common, sm, lead, second }
+    }
+
+    /// Empty SM2's FIFO; how many lines had B' without green (8 at most).
+    fn take_second(&mut self) -> u32 {
+        let mut n = 0;
+        while let Some(w) = self.second.rx().try_pull() {
+            n += (w & 0b1001 == 0b1000) as u32; // B' high, green low
+        }
+        n
+    }
+
+    /// Empty SM1's FIFO; the newest real measurement in it, in ns.
+    fn take_lead(&mut self) -> Option<u32> {
+        let mut ns = None;
+        while let Some(w) = self.lead.rx().try_pull() {
+            if w & 1 != 0 {
+                let t = (w >> 1) as u64 * 2_000_000_000 / crate::clock::sys_hz() as u64;
+                ns = Some(t.min(u32::MAX as u64) as u32);
+            }
+        }
+        ns
     }
 }
 
@@ -104,6 +256,10 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
     // Stable count, the run of identical counts behind it, and counts that
     // broke from the stable value but haven't been judged yet.
     let (mut stable, mut cand, mut run, mut pending) = (0u32, 0u32, 0u32, 0u32);
+    // Sync phase being judged, and the run of frames that agree on it.
+    let (mut ph_cand, mut ph_run) = (None, 0u32);
+    // Frames in a row with B' active.
+    let mut sec_run = 0u32;
     // Rate window: start time, lines and frames since.
     let mut win: Option<Instant> = None;
     let (mut win_lines, mut win_frames) = (0u32, 0u32);
@@ -123,6 +279,10 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
             pending = 0;
             settle = SETTLE;
             win = None;
+            ph_run = 0;
+            sec_run = 0;
+            PHASE.store(0, Relaxed);
+            SECONDARY.store(false, Relaxed);
             LINES.store(0, Relaxed);
             LINE_HZ.store(0, Relaxed);
             FRAME_MHZ.store(0, Relaxed);
@@ -133,14 +293,45 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
         if e != epoch {
             epoch = e;
             settle = SETTLE;
+            // The polarity may have changed, so measure these afresh.
+            PHASE.store(0, Relaxed);
+            SECONDARY.store(false, Relaxed);
         }
+        let lead = c.take_lead();
+        let second = c.take_second();
         if lost {
             win = None;
         }
         if settle > 0 || n == 0 || n > MAX_LINES {
             settle = settle.saturating_sub(1);
             win = None;
+            ph_run = 0;
+            sec_run = 0;
             continue;
+        }
+
+        // Secondary color.
+        sec_run = if second >= SECONDARY_LINES { sec_run + 1 } else { 0 };
+        if sec_run >= SECONDARY_RUN {
+            SECONDARY.store(true, Relaxed);
+        }
+
+        // Sync phase.
+        if let Some(ns) = lead {
+            LEAD_NS.store(ns, Relaxed);
+            let p = Phase::from_lead(ns);
+            if ph_run > 0 && p == ph_cand {
+                ph_run += 1;
+            } else {
+                // Any disagreement makes it unknown again, which also
+                // restarts auto-detect's hold: noise can't add up to a switch.
+                ph_cand = p;
+                ph_run = 1;
+                PHASE.store(0, Relaxed);
+            }
+            if ph_run >= PHASE_RUN {
+                PHASE.store(p.map_or(0, |p| p as u32), Relaxed);
+            }
         }
 
         // Line count and glitches.

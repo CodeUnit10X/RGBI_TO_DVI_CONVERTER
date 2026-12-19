@@ -158,8 +158,8 @@ async fn main(spawner: Spawner) {
     let cap = Capture::new(common, irq_flags, sm0, sm1, cap_dma, pins);
 
     // Background line counter (sync.rs): reads the same sync pins on PIO1.
-    let Pio { common: common1, sm0: sync_sm, .. } = Pio::new(p.PIO1, Irqs);
-    let sync_counter = sync::SyncCounter::new(common1, sync_sm);
+    let Pio { common: common1, sm0: sync_sm, sm1: lead_sm, sm2: second_sm, .. } = Pio::new(p.PIO1, Irqs);
+    let sync_counter = sync::SyncCounter::new(common1, sync_sm, lead_sm, second_sm);
 
     let (dma10, dma11) = (p.DMA_CH10, p.DMA_CH11);
     spawn_core1(p.CORE1, CORE1_STACK.take(), move || {

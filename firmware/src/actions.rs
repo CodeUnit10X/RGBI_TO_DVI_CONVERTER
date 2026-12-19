@@ -34,6 +34,11 @@ impl Actions {
         self.records.get(i).copied().flatten()
     }
 
+    /// Whether the board started from a save slot.
+    pub fn has_slot(&self) -> bool {
+        self.last.is_some_and(|i| self.record(i).is_some())
+    }
+
     pub fn last_record(&self) -> usize {
         self.last.unwrap_or(0)
     }

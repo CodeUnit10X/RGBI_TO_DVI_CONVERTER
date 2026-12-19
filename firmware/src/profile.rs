@@ -24,6 +24,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use embassy_rp::pac;
 use embassy_rp::watchdog::Watchdog;
+use crate::sync::Phase;
 use crate::board;
 use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
 #[cfg(any(feature = "rev2", feature = "kit"))]
@@ -78,6 +79,11 @@ pub struct Profile {
     pub hsync_hz: f32,
     #[allow(dead_code)]
     pub vsync_hz: f32,
+    /// Where VSYNC starts relative to HSYNC, on the profiles auto-detect may
+    /// leave because of it. `None`: not known, or not to be used. The EGA
+    /// card's varies by mode (0.94 us early in 350-line text, with HSYNC in the
+    /// graphics modes), so it has none.
+    pub sync_phase: Option<Phase>,
     /// Total lines per source frame (sets the genlock period).
     pub lines: u32,
     /// Active picture lines, and the row of the 240-line capture window where
@@ -148,6 +154,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 15699.76,
         vsync_hz: 59.923,
+        sync_phase: Some(Phase::Early),
         lines: 262,
         active_lines: 200,
         border: 20,
@@ -178,6 +185,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 15699.76,
         vsync_hz: 59.923,
+        sync_phase: Some(Phase::Together),
         lines: 262,
         active_lines: 200,
         border: 20,
@@ -208,6 +216,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 15699.76,
         vsync_hz: 59.923,
+        sync_phase: None,
         lines: 262,
         active_lines: 200,
         border: 20,
@@ -237,6 +246,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 15748.03,
         vsync_hz: 59.65,
+        sync_phase: None,
         lines: 264,
         active_lines: 200,
         border: 20,
@@ -279,6 +289,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 21_900.0,
         vsync_hz: 59.7,
+        sync_phase: None,
         lines: 366,
         active_lines: 350,
         border: 0,
@@ -312,6 +323,7 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         usb_post_div2: 2,
         hsync_hz: 15699.76,
         vsync_hz: 59.923,
+        sync_phase: None,
         lines: 262,
         active_lines: 200,
         border: 20,

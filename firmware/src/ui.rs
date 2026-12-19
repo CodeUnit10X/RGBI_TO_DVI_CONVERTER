@@ -83,7 +83,8 @@ pub async fn ui_task(mut a: Actions) -> ! {
     Timer::after_millis(100).await;
 
     let mut had_signal = false;
-    let mut detector = autodetect::Detector::new();
+    // A slot restored at power-up counts as the user's choice.
+    let mut detector = autodetect::Detector::new(a.has_slot());
     // While a banner (one-line notice, menu closed) is up: when it goes.
     let mut banner_until: Option<Instant> = None;
     let mut menu = menu::Menu::new(profile::active_index(),
@@ -104,7 +105,12 @@ pub async fn ui_task(mut a: Actions) -> ! {
 
         // Direction switch: menu navigation.
         if let Some(k) = button {
-            match menu.key(k, &mut a.params) {
+            let was_auto = autodetect::ENABLED.load(Ordering::Relaxed);
+            let action = menu.key(k, &mut a.params);
+            if !was_auto && autodetect::ENABLED.load(Ordering::Relaxed) {
+                detector.recheck();
+            }
+            match action {
                 menu::Action::Restart => {
                     CMD.signal(Command::Start(a.params));
                 }
@@ -114,12 +120,15 @@ pub async fn ui_task(mut a: Actions) -> ! {
                 }
                 menu::Action::SetSystem(i) => {
                     switch_system(&mut a, &mut menu, i).await;
+                    detector.choose();
                 }
                 menu::Action::LoadSlot(i) => {
                     load_slot(&mut a, &mut menu, i).await;
+                    detector.choose();
                 }
                 menu::Action::SaveSlot(i) => {
-                    save_slot(&mut a, &mut menu, i).await
+                    save_slot(&mut a, &mut menu, i).await;
+                    detector.choose();
                 }
                 menu::Action::Update => {
                     menu.render(&a.params);

@@ -559,6 +559,13 @@ impl Menu {
         let _ = write!(rows[6], "Sync err {}", sync::ERRORS.load(Ordering::Relaxed));
         if lines != 0 && lines != p.lines {
             let _ = write!(rows[6], "  exp {}L", p.lines);
+        } else if lines != 0 {
+            // How far VSYNC starts before HSYNC, in tenths of a us.
+            let t = (sync::LEAD_NS.load(Ordering::Relaxed) + 50) / 100;
+            let _ = write!(rows[6], "  VS {}.{}us", t / 10, t % 10);
+            if sync::secondary() {
+                let _ = write!(rows[6], " B'"); // EGA secondary color seen
+            }
         }
         let _ = match Self::edge_counts() {
             Some((l, r, n)) => write!(rows[7], "Edges L{} R{} of {}", l, r, n),

@@ -414,6 +414,12 @@ impl<const N: usize> Capture<N> {
         // it finishes a line (640 x 11 clocks) well before the next HSYNC, so the
         // HSYNC wait alone paces it. After the last line, wrap and pull the next
         // frame's config (the capture task keeps one spare word queued).
+        //
+        // The 31-clock delay (0.2 us) after the VSYNC edge is for sources that
+        // start HSYNC with it (EGA, Tandy 1000 RL): a few ns either way would
+        // otherwise decide whether that HSYNC edge is counted, moving the
+        // picture by a line. After the delay HSYNC is already high, so it never
+        // is. Sources with VSYNC clearly first (Tandy SX, TX) aren't affected.
         let timing_prg = pio_asm!(
             "    pull block",           // one-time: OSR = hdelay
             "    mov isr, osr",         // park it in ISR (never shifted)
@@ -421,7 +427,7 @@ impl<const N: usize> Capture<N> {
             "    pull block",           // frame config
             "    out x, 16",            // X = skip - 1
             "    wait 0 pin 5",
-            "    wait 1 pin 5",         // VSYNC leading edge
+            "    wait 1 pin 5 [31]",    // VSYNC leading edge; see above
             "skip:",
             "    wait 0 pin 4",
             "    wait 1 pin 4",

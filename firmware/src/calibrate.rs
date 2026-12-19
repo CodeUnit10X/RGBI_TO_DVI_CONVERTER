@@ -13,8 +13,8 @@
 use embassy_time::{Duration, Instant, Timer};
 
 use crate::capture::{
-    pixel, Command, Params, CLKS_PER_DOT, CMD, CONSUMER_CALIBRATE, FRAMES, LINES, WIDTH,
-    WORDS_PER_LINE,
+    pixel, Command, Params, SampleFormat, CLKS_PER_DOT, CMD, CONSUMER_CALIBRATE, FRAMES, LINES,
+    MONO2, WIDTH, WORDS_PER_LINE,
 };
 
 /// `stability` compares snapshots of every `SNAP_STRIDE`-th word of each line,
@@ -24,6 +24,18 @@ pub const SNAP_STRIDE: usize = 4;
 pub const SNAP_WORDS_PER_LINE: usize = WORDS_PER_LINE / SNAP_STRIDE;
 pub const SNAP_WORDS: usize = SNAP_WORDS_PER_LINE * LINES;
 pub type Snapshot = [u32; SNAP_WORDS];
+const _: () = assert!(MONO2.words_per_line / SNAP_STRIDE * MONO2.lines <= SNAP_WORDS);
+
+fn is_mono() -> bool {
+    crate::profile::active().layout.format == SampleFormat::Mono2
+}
+
+/// (words per line, lines) the passes below walk. MDA frames have their own
+/// shape; every other layout is read as an RGBI4 frame, EGA 350's included
+/// (its first 19,200 words, which is enough to compare phases).
+fn grid() -> (usize, usize) {
+    if is_mono() { (MONO2.words_per_line, MONO2.lines) } else { (WORDS_PER_LINE, LINES) }
+}
 
 /// Fewer color changes per frame than this: not enough detail to calibrate.
 const MIN_TRANSITIONS: u32 = 400;
@@ -95,20 +107,24 @@ async fn frame_with(p: &Params) -> Option<&'static [u32]> {
 
 /// Copy every `SNAP_STRIDE`-th word of every line of `f` into `dst`.
 fn snapshot_into(dst: &mut Snapshot, f: &[u32]) {
-    for y in 0..LINES {
-        for i in 0..SNAP_WORDS_PER_LINE {
-            dst[y * SNAP_WORDS_PER_LINE + i] = f[y * WORDS_PER_LINE + i * SNAP_STRIDE];
+    let (wpl, lines) = grid();
+    let snap_wpl = wpl / SNAP_STRIDE;
+    for y in 0..lines {
+        for i in 0..snap_wpl {
+            dst[y * snap_wpl + i] = f[y * wpl + i * SNAP_STRIDE];
         }
     }
 }
 
-/// Exact nibble diff between a previous snapshot and a live frame, read
+/// Exact nibble diff (pairs of dots on MDA) between a previous snapshot and a live frame, read
 /// from the live frame at the same word stride the snapshot was taken at.
 fn diffs_sampled(snap: &Snapshot, f: &[u32]) -> u32 {
     let mut d = 0;
-    for y in 0..LINES {
-        for i in 0..SNAP_WORDS_PER_LINE {
-            let mut v = snap[y * SNAP_WORDS_PER_LINE + i] ^ f[y * WORDS_PER_LINE + i * SNAP_STRIDE];
+    let (wpl, lines) = grid();
+    let snap_wpl = wpl / SNAP_STRIDE;
+    for y in 0..lines {
+        for i in 0..snap_wpl {
+            let mut v = snap[y * snap_wpl + i] ^ f[y * wpl + i * SNAP_STRIDE];
             while v != 0 {
                 d += (v & 0xF != 0) as u32;
                 v >>= 4;
@@ -122,6 +138,22 @@ fn diffs_sampled(snap: &Snapshot, f: &[u32]) -> u32 {
 /// where a change "at x" is between dots x-1 and x.
 fn transitions(f: &[u32]) -> (u32, u32) {
     let (mut even, mut odd) = (0, 0);
+    if is_mono() {
+        let wpl = MONO2.words_per_line;
+        for y in 0..MONO2.lines {
+            let px = |x: usize| (f[y * wpl + x / 16] >> (2 * (x % 16))) & 3;
+            for x in 1..MONO2.width {
+                if px(x) != px(x - 1) {
+                    if x % 2 == 0 {
+                        even += 1;
+                    } else {
+                        odd += 1;
+                    }
+                }
+            }
+        }
+        return (even, odd);
+    }
     for y in 0..LINES {
         let mut prev = pixel(f, 0, y);
         for x in 1..WIDTH {
@@ -256,8 +288,10 @@ pub async fn calibrate(p: &mut Params, default_hdelay: u32, snap: &mut Snapshot)
         }
     }
 
-    // 3. Whole-dot alignment from 2-dot pixel pairing.
-    if let Some(f) = frame_with(p).await {
+    // 3. Whole-dot alignment from 2-dot pixel pairing. MDA has no 2-dot modes.
+    if is_mono() {
+        r.parity = "not checked (no 320-wide modes)";
+    } else if let Some(f) = frame_with(p).await {
         let (e, o) = transitions(f);
         let total = e + o;
         if total >= MIN_TRANSITIONS && o * 10 >= total * PARITY_TENTHS {

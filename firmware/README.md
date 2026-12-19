@@ -14,10 +14,12 @@ doubled, EGA 350-line is shown 1:1, letterboxed.
 | IBM CGA | IBM CGA, Plantronics ColorPlus | 157.5 MHz |
 | EGA 200 | EGA card in 200-line modes | 157.5 MHz |
 | C128 80COL | Commodore 128 VDC | 176 MHz |
-| EGA 350 | EGA card in 350-line modes, 64 colors (rev2 only) | 178.8 MHz |
+| EGA 350 | EGA card in 350-line modes, 64 colors (rev2 and kit) | 178.8 MHz |
+| MDA/HERC | MDA, Hercules, or an EGA card set up for a mono monitor (rev2 and kit) | 178.8 MHz |
 
-Switching profiles never reboots: the HDMI clock is the same for every
-profile, and only clk_sys changes (src/clock.rs). With Auto detect on, the
+Switching profiles doesn't reboot, because only clk_sys changes
+(src/clock.rs). The exception is MDA/HERC: its 720 dots need a 720x480 output
+with another HDMI clock, so switching to or from it takes a quick reboot. With Auto detect on, the
 board picks the profile from the measured line count and line rate.
 
 ## Building and flashing
@@ -98,4 +100,8 @@ the picture is up.
 - **C128 repeats a frame about every 3.6 s.** Its 59.65 Hz is too far from
   the output's 59.93 Hz to genlock, so the output runs free and shows a
   frame twice now and then. No tearing.
-- MDA/Hercules and 50 Hz (PAL) sources aren't supported.
+- **MDA/Hercules is tested only with an EGA card in mono text mode**, not with a
+  real MDA or Hercules card or in Hercules graphics. It runs at about 50 Hz and
+  the output at 59.94 Hz, so one frame in five is shown twice: no tearing, but
+  scrolling isn't perfectly even. Low latency has no effect.
+- 50 Hz (PAL) color sources aren't supported.

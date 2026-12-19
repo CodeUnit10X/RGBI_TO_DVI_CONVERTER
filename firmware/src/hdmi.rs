@@ -1,12 +1,16 @@
 //! DVI/HDMI output via the RP2350 HSTX block, genlocked to the capture.
 //!
 //! 640 x 480, 801 x 525 total, with a 25.2 MHz pixel clock and 59.925 Hz frame
-//! rate. Every profile uses the same pixel clock: HDMI/DVI receivers reject
-//! clocks of about 20 MHz and below (see profile.rs's EGA 350 entry).
+//! rate. HDMI/DVI receivers reject pixel clocks of about 20 MHz and below (see
+//! profile.rs's EGA 350 entry), so every profile uses this one except MDA,
+//! which needs 720 dots: 720 x 480, 858 x 525 total, 27 MHz, 59.94 Hz. The mode
+//! is fixed when core 1 starts (`VideoMode`).
 //!
 //! RGBI4 profiles show each of their 240 captured lines twice. EGA 350 shows
 //! its 350 lines once each, letterboxed, and differs in how it is genlocked
-//! (see EGA_TUNING); what follows describes RGBI4.
+//! (see EGA_TUNING). MDA is letterboxed the same way but never genlocked: its 50
+//! Hz is out of reach, so it always shows complete frames. What follows
+//! describes RGBI4.
 //!
 //! Genlock: once per output frame, just before the active picture, core 1
 //! reads how far the capture DMA has written into the frame it's filling.
@@ -153,21 +157,56 @@ const STALL_SPINS: u32 = 1_000_000;
 
 // ---- Video timing ---------------------------------------------------------
 
-const H_FRONT_PORCH: u32 = 17; // 16 + 1 -> 801-pixel line
-const H_SYNC_WIDTH: u32 = 96;
-const H_BACK_PORCH: u32 = 48;
-const H_ACTIVE: u32 = 640;
-const H_TOTAL: i32 = (H_FRONT_PORCH + H_SYNC_WIDTH + H_BACK_PORCH + H_ACTIVE) as i32;
+const V_BACK_PORCH: u32 = 33; // 640x480, nominal; varies while acquiring lock
+const V_ACTIVE: u32 = 480; // both modes
+/// Most front-porch lines either mode has.
+const MAX_FRONT_PORCH: usize = 10;
 
-const V_FRONT_PORCH: u32 = 10;
-const V_SYNC_WIDTH: u32 = 2;
-const V_BACK_PORCH: u32 = 33; // nominal; varies while acquiring lock
-const V_ACTIVE: u32 = 480;
+/// One output mode: its timing and the HSTX command lists for it.
+struct VideoMode {
+    h_active: u32,
+    /// Pixels per line.
+    h_total: i32,
+    v_sync: u32,
+    /// Back-porch lines with no correction applied.
+    v_back: u32,
+    /// Words in an active line's buffer: commands, then 2 pixels per word.
+    line_words: usize,
+    /// All front-porch lines as one DMA item, sent right after the last active
+    /// line, so the loop always has plenty of time to reload the other channel.
+    front_porch: [u32; 7 * MAX_FRONT_PORCH],
+    front_len: usize,
+    vsync_line: [u32; 7],
+    /// Index k gives a line of h_total + (k - FINE_STEP) pixels.
+    back_porch: [[u32; 7]; 9],
+    /// Command prefix copied into the start of each active line buffer.
+    active_cmds: [u32; CMD_WORDS],
+}
 
-/// EGA6 letterbox: EGA_BORDER blank + EGA_LINES real + EGA_BORDER blank.
+// In RAM (.data) so DMA never waits on flash.
+
+/// 640x480 at 59.925 Hz, 25.2 MHz. The front porch is 16 + 1 pixels, for an
+/// 801-pixel line.
+#[link_section = ".data"]
+static MODE_640: VideoMode = video_mode([17, 96, 48, 640], [10, 2, V_BACK_PORCH]);
+/// 720x480 at 59.94 Hz, 27 MHz (CEA-861's 480p). Both syncs are negative, as in
+/// 640x480.
+#[link_section = ".data"]
+static MODE_720: VideoMode = video_mode([16, 62, 60, 720], [9, 6, 30]);
+
+/// Set by `run` before anything uses `mode()`, then never changed.
+static WIDE: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+fn mode() -> &'static VideoMode {
+    if WIDE.load(Ordering::Relaxed) { &MODE_720 } else { &MODE_640 }
+}
+
+/// EGA6 and MDA letterbox: EGA_BORDER blank + EGA_LINES real + EGA_BORDER blank.
 const EGA_BORDER: u32 = 65;
 const EGA_LINES: u32 = 350;
 const _: () = assert!(EGA_BORDER * 2 + EGA_LINES == V_ACTIVE);
+const _: () = assert!(crate::capture::MONO2.lines == EGA_LINES as usize);
 
 // ---- Genlock tuning ---------------------------------------------------------
 
@@ -257,7 +296,18 @@ const EGA_TUNING: Tuning = Tuning {
     lock_words: 2 * EGA_WORDS_PER_LINE as i32,
 };
 
-// ---- TMDS control symbols (both syncs active-low for 640x480) -------------
+/// MDA is never genlocked, so only bp_nominal matters. The rest keeps the phase
+/// shown on the Info page in range.
+const MONO_TUNING: Tuning = Tuning {
+    bp_nominal: MODE_720.v_back,
+    target_words: 0,
+    px_per_word: 1,
+    gap_err_words: 0,
+    coarse_words: i32::MAX,
+    lock_words: 0,
+};
+
+// ---- TMDS control symbols (both syncs active-low in both modes) ------------
 
 const TMDS_CTRL_00: u32 = 0x354;
 const TMDS_CTRL_01: u32 = 0x0ab;
@@ -275,74 +325,68 @@ const CMD_RAW_REPEAT: u32 = 0x1 << 12;
 const CMD_TMDS: u32 = 0x2 << 12;
 const CMD_NOP: u32 = 0xf << 12;
 
-/// A blank line (vsync inactive) with the given horizontal front porch.
-const fn blank_line(fp: u32) -> [u32; 7] {
+/// A blank line with vsync inactive.
+const fn blank_line(fp: u32, sync: u32, rest: u32) -> [u32; 7] {
     [
         CMD_RAW_REPEAT | fp,
         SYNC_V1_H1,
-        CMD_RAW_REPEAT | H_SYNC_WIDTH,
+        CMD_RAW_REPEAT | sync,
         SYNC_V1_H0,
-        CMD_RAW_REPEAT | (H_BACK_PORCH + H_ACTIVE),
+        CMD_RAW_REPEAT | rest,
         SYNC_V1_H1,
         CMD_NOP,
     ]
 }
 
-const fn front_porch_list() -> [u32; 7 * V_FRONT_PORCH as usize] {
-    let line = blank_line(H_FRONT_PORCH);
-    let mut out = [0u32; 7 * V_FRONT_PORCH as usize];
+/// Build a mode from its horizontal (front porch, sync, back porch, active)
+/// and vertical (front porch, sync, back porch) timing.
+const fn video_mode(h: [u32; 4], v: [u32; 3]) -> VideoMode {
+    let [fp, sync, bp, active] = h;
+    let line = blank_line(fp, sync, bp + active);
+    let mut front_porch = [0u32; 7 * MAX_FRONT_PORCH];
+    let front_len = 7 * v[0] as usize;
     let mut i = 0;
-    while i < out.len() {
-        out[i] = line[i % 7];
+    while i < front_len {
+        front_porch[i] = line[i % 7];
         i += 1;
     }
-    out
-}
-
-/// Back-porch line variants: index k gives a line of 801 + (k - 4) pixels.
-const fn back_porch_lists() -> [[u32; 7]; 9] {
-    let mut out = [[0u32; 7]; 9];
+    let mut back_porch = [[0u32; 7]; 9];
     let mut k = 0;
     while k < 9 {
-        out[k] = blank_line(H_FRONT_PORCH + k as u32 - FINE_STEP as u32);
+        back_porch[k] = blank_line(fp + k as u32 - FINE_STEP as u32, sync, bp + active);
         k += 1;
     }
-    out
+    VideoMode {
+        h_active: active,
+        h_total: (fp + sync + bp + active) as i32,
+        v_sync: v[1],
+        v_back: v[2],
+        line_words: CMD_WORDS + active as usize / 2,
+        front_porch,
+        front_len,
+        vsync_line: [
+            CMD_RAW_REPEAT | fp,
+            SYNC_V0_H1,
+            CMD_RAW_REPEAT | sync,
+            SYNC_V0_H0,
+            CMD_RAW_REPEAT | (bp + active),
+            SYNC_V0_H1,
+            CMD_NOP,
+        ],
+        back_porch,
+        active_cmds: [
+            CMD_RAW_REPEAT | fp,
+            SYNC_V1_H1,
+            CMD_NOP,
+            CMD_RAW_REPEAT | sync,
+            SYNC_V1_H0,
+            CMD_NOP,
+            CMD_RAW_REPEAT | bp,
+            SYNC_V1_H1,
+            CMD_TMDS | active,
+        ],
+    }
 }
-
-// Command lists live in RAM (.data) so DMA never waits on flash.
-
-/// All 10 front-porch lines as one DMA item, sent right after the last active
-/// line, so the loop always has plenty of time to reload the other channel.
-#[link_section = ".data"]
-static VFRONT_PORCH: [u32; 7 * V_FRONT_PORCH as usize] = front_porch_list();
-
-#[link_section = ".data"]
-static VBLANK_VSYNC_ON: [u32; 7] = [
-    CMD_RAW_REPEAT | H_FRONT_PORCH,
-    SYNC_V0_H1,
-    CMD_RAW_REPEAT | H_SYNC_WIDTH,
-    SYNC_V0_H0,
-    CMD_RAW_REPEAT | (H_BACK_PORCH + H_ACTIVE),
-    SYNC_V0_H1,
-    CMD_NOP,
-];
-
-#[link_section = ".data"]
-static BACK_PORCH: [[u32; 7]; 9] = back_porch_lists();
-
-/// Command prefix copied into the start of each active line buffer.
-const VACTIVE_CMDS: [u32; CMD_WORDS] = [
-    CMD_RAW_REPEAT | H_FRONT_PORCH,
-    SYNC_V1_H1,
-    CMD_NOP,
-    CMD_RAW_REPEAT | H_SYNC_WIDTH,
-    SYNC_V1_H0,
-    CMD_NOP,
-    CMD_RAW_REPEAT | H_BACK_PORCH,
-    SYNC_V1_H1,
-    CMD_TMDS | H_ACTIVE,
-];
 
 // ---- Registers (raw addresses from the RP2350 datasheet) ------------------
 
@@ -449,22 +493,41 @@ fn init_ega_luts() {
     }
 }
 
+// ---- MDA --------------------------------------------------------------------
+
+/// Two MDA pixels (bits [1:0] = left, [3:2] = right; bit 0 = intensity, bit 1 =
+/// video) -> 2 RGB565 pixels, low half first. Intensity without video is
+/// black, as on IBM's monochrome display.
+fn build_mono_lut() -> [u32; 16] {
+    const SHADES: [u32; 4] = [0x000000, 0x000000, 0xAAAAAA, 0xFFFFFF];
+    core::array::from_fn(|i| rgb565(SHADES[i & 3]) | rgb565(SHADES[i >> 2]) << 16)
+}
+
+/// The LUTs that don't need a static (core 1's stack holds them).
+struct Luts {
+    rgbi4: [u32; 256],
+    mono: [u32; 16],
+}
+
 /// The LUTs for the pixel format `output_loop` is converting. `run()` builds
 /// every format's once; `output_loop` picks the active layout's at start-up and
 /// after each hold (live family switch).
 enum PixelLut<'a> {
     Rgbi4(&'a [u32; 256]),
     /// (single-pixel LUT, two-pixel LUT), see `EgaLuts`, plus the RGBI4 LUT for
-    /// the OSD box, which is stored in RGBI4 nibbles (see `overlay_ega6`).
+    /// the OSD box, which is stored in RGBI4 nibbles (see `overlay_line`).
     Ega6(&'a [u32; 64], &'a [u32; 4096], &'a [u32; 256]),
+    /// (two-pixel LUT, RGBI4 LUT for the OSD box).
+    Mono2(&'a [u32; 16], &'a [u32; 256]),
 }
 
-fn pixel_lut(format: crate::capture::SampleFormat, rgbi4: &[u32; 256]) -> PixelLut<'_> {
+fn pixel_lut(format: crate::capture::SampleFormat, luts: &Luts) -> PixelLut<'_> {
     match format {
-        crate::capture::SampleFormat::Rgbi4 => PixelLut::Rgbi4(rgbi4),
+        crate::capture::SampleFormat::Rgbi4 => PixelLut::Rgbi4(&luts.rgbi4),
+        crate::capture::SampleFormat::Mono2 => PixelLut::Mono2(&luts.mono, &luts.rgbi4),
         // Built by `run()` on every board that has an EGA profile.
         crate::capture::SampleFormat::Ega6 => unsafe {
-            PixelLut::Ega6(&*EGA_LUTS.lut1.get(), &*EGA_LUTS.lut2.get(), rgbi4)
+            PixelLut::Ega6(&*EGA_LUTS.lut1.get(), &*EGA_LUTS.lut2.get(), &luts.rgbi4)
         },
     }
 }
@@ -473,14 +536,16 @@ fn tuning(lut: &PixelLut) -> Tuning {
     match lut {
         PixelLut::Ega6(..) => EGA_TUNING,
         PixelLut::Rgbi4(_) => RGBI4_TUNING,
+        PixelLut::Mono2(..) => MONO_TUNING,
     }
 }
 
 // ---- Line buffers -----------------------------------------------------------
 
 const CMD_WORDS: usize = 9;
-const PIXEL_WORDS: usize = WIDTH / 2; // 2 RGB565 pixels per word
-const LINE_WORDS: usize = CMD_WORDS + PIXEL_WORDS;
+/// Room for the wider mode's line, at 2 RGB565 pixels per word. How much of it
+/// is used: `VideoMode::line_words`.
+const LINE_WORDS: usize = CMD_WORDS + 720 / 2;
 
 /// Line buffers, used round-robin by source line number. EGA6 needs 3: when
 /// output row s is loaded, row s-1 is still being sent from its buffer and row
@@ -496,14 +561,14 @@ fn linebuf(i: usize) -> *mut [u32; LINE_WORDS] {
     unsafe { (LINEBUF.0.get() as *mut [u32; LINE_WORDS]).add(i % LINEBUFS) }
 }
 
-/// A fixed all-black active line for EGA6's letterbox border.
+/// A fixed all-black active line for the letterbox border.
 struct BlankLine(UnsafeCell<[u32; LINE_WORDS]>);
 unsafe impl Sync for BlankLine {}
 static BLANK_ACTIVE_LINE: BlankLine = BlankLine(UnsafeCell::new([0; LINE_WORDS]));
 
 fn init_blank_active_line() {
     let b = unsafe { &mut *BLANK_ACTIVE_LINE.0.get() };
-    b[..CMD_WORDS].copy_from_slice(&VACTIVE_CMDS);
+    b[..CMD_WORDS].copy_from_slice(&mode().active_cmds);
     // Pixel words stay zero (RGB565 black).
 }
 
@@ -514,7 +579,7 @@ fn blank_active_line() -> *const u32 {
 fn init_linebufs() {
     for i in 0..LINEBUFS {
         let b = unsafe { &mut *linebuf(i) };
-        b[..CMD_WORDS].copy_from_slice(&VACTIVE_CMDS);
+        b[..CMD_WORDS].copy_from_slice(&mode().active_cmds);
     }
 }
 
@@ -522,7 +587,7 @@ fn init_linebufs() {
 const EGA_WORDS_PER_LINE: usize = crate::capture::EGA6.words_per_line;
 
 /// All-black source line (color 0), used when there's no input signal.
-/// Sized for the longer of the two formats; RGBI4 reads a prefix of it.
+/// Sized for the longest format (EGA6); the others read a prefix of it.
 #[link_section = ".data"]
 static ZERO_LINE: [u32; EGA_WORDS_PER_LINE] = [0; EGA_WORDS_PER_LINE];
 
@@ -563,7 +628,7 @@ const CHUNK: usize = 8;
 /// `Pending::step`): 2 words x 5 pixels = 10 pixels = exactly 5 output words.
 /// Each captured word holds pixel0 at bits [7:2], pixel1 [13:8], pixel2
 /// [19:14], pixel3 [25:20] and pixel4 [31:26]; bits [1:0] are not pixel data.
-/// The overlay box is drawn afterwards by `overlay_ega6`: its 8-dot words
+/// The overlay box is drawn afterwards by `overlay_line`: its 8-dot words
 /// don't line up with these 10-pixel groups.
 #[inline(always)]
 fn convert_chunk_ega6(
@@ -593,15 +658,36 @@ fn convert_chunk_ega6(
     }
 }
 
-/// Draw OSD row `ov` over a converted EGA6 line in buffer `buf`, at the same
-/// screen position as in RGBI4 modes (output pixel = overlay dot), through
-/// the RGBI4 LUT. ~200 stores, done once per line when its conversion ends.
+/// Convert MDA source words `from..to` into the pixel part of line buffer
+/// `buf`: 16 pixels per word, so 8 output words each. The overlay box is drawn
+/// afterwards by `overlay_line`.
 #[inline(always)]
-fn overlay_ega6(lut: &[u32; 256], ov: *const u32, buf: usize) {
+fn convert_chunk_mono(lut: &[u32; 16], src: *const u32, buf: usize, from: usize, to: usize) {
     let dst = unsafe { &mut *linebuf(buf) };
+    for i in from..to {
+        let mut w = unsafe { read_volatile(src.add(i)) };
+        let o = CMD_WORDS + i * 8;
+        for d in &mut dst[o..o + 8] {
+            *d = lut[(w & 0xF) as usize];
+            w >>= 4;
+        }
+    }
+}
+
+/// MDA source words converted per chunk (64 pixels).
+const CHUNK_MONO: usize = 4;
+
+/// Draw OSD row `ov` over a converted EGA6 or MDA line in buffer `buf`,
+/// centered as in RGBI4 modes (output pixel = overlay dot), through the RGBI4
+/// LUT. ~200 stores, done once per line when its conversion ends.
+#[inline(always)]
+fn overlay_line(lut: &[u32; 256], ov: *const u32, buf: usize) {
+    let dst = unsafe { &mut *linebuf(buf) };
+    // Half of what the mode has beyond 640 pixels, in 2-pixel words.
+    let shift = (mode().h_active as usize - WIDTH) / 4;
     for k in 0..OV_WORDS {
         let w = unsafe { read_volatile(ov.add(k)) };
-        let o = CMD_WORDS + (OV_X_WORD + k) * 4;
+        let o = CMD_WORDS + shift + (OV_X_WORD + k) * 4;
         dst[o] = lut[(w & 0xFF) as usize];
         dst[o + 1] = lut[((w >> 8) & 0xFF) as usize];
         dst[o + 2] = lut[((w >> 16) & 0xFF) as usize];
@@ -675,7 +761,7 @@ struct Pending {
     live: Option<usize>,
     fallback: *const u32,
     /// Overlay row for this line, or null. RGBI4 swaps it in while
-    /// converting; EGA6 draws it once the line is done (`overlay_ega6`),
+    /// converting; EGA6 and MDA draw it once the line is done (`overlay_line`),
     /// then clears this.
     ov: *const u32,
     line: usize,
@@ -689,6 +775,7 @@ impl Pending {
         let words_per_line = match lut {
             PixelLut::Rgbi4(_) => WORDS_PER_LINE,
             PixelLut::Ega6(..) => EGA_WORDS_PER_LINE,
+            PixelLut::Mono2(..) => crate::capture::MONO2.words_per_line,
         };
         let live = match src {
             Source::Live(b) => Some(b),
@@ -699,10 +786,10 @@ impl Pending {
             None => ZERO_LINE.as_ptr(),
         };
         // The overlay is laid out in RGBI4 captured lines (each shown on 2
-        // output rows). An EGA6 line is 1 output row, EGA_BORDER rows down.
+        // output rows). An EGA6 or MDA line is 1 output row, EGA_BORDER rows down.
         let ov_line = match lut {
             PixelLut::Rgbi4(_) => line,
-            PixelLut::Ega6(..) => (line + EGA_BORDER as usize) / 2,
+            PixelLut::Ega6(..) | PixelLut::Mono2(..) => (line + EGA_BORDER as usize) / 2,
         };
         let ov = if overlay::is_on() && ov_line >= OV_Y && ov_line < OV_Y + overlay::shown_lines() {
             overlay::row_ptr(ov_line - OV_Y)
@@ -736,7 +823,16 @@ impl Pending {
                     convert_chunk_ega6(t1, t2, self.src, self.ov, self.line, self.pos, to);
                     self.pos = to;
                     if self.pos >= self.words_per_line && !self.ov.is_null() {
-                        overlay_ega6(t4, self.ov, self.line);
+                        overlay_line(t4, self.ov, self.line);
+                        self.ov = core::ptr::null();
+                    }
+                }
+                PixelLut::Mono2(t, t4) => {
+                    let to = (self.pos + CHUNK_MONO).min(limit);
+                    convert_chunk_mono(t, self.src, self.line, self.pos, to);
+                    self.pos = to;
+                    if self.pos >= self.words_per_line && !self.ov.is_null() {
+                        overlay_line(t4, self.ov, self.line);
                         self.ov = core::ptr::null();
                     }
                 }
@@ -765,10 +861,13 @@ impl Pending {
                         // even (see step), so this range is always paired.
                         convert_chunk_ega6(t1, t2, self.fallback, self.ov, self.line, self.pos, self.words_per_line);
                         if !self.ov.is_null() {
-                            overlay_ega6(t4, self.ov, self.line);
+                            overlay_line(t4, self.ov, self.line);
                             self.ov = core::ptr::null();
                         }
                     }
+                    // Never read live (see output_loop's `genlock`), so
+                    // `step` always completes the line.
+                    PixelLut::Mono2(..) => {}
                 }
                 self.pos = self.words_per_line;
                 return;
@@ -781,7 +880,7 @@ impl Pending {
 
 fn init_clock_and_reset() {
     use pac::clocks::vals::ClkHstxCtrlAuxsrc;
-    // clk_hstx = PLL_USB (set to 126 MHz in main.rs), divider 1.
+    // clk_hstx = PLL_USB (5 x the pixel clock, set in main.rs), divider 1.
     pac::CLOCKS.clk_hstx_ctrl().modify(|w| w.set_enable(false));
     cortex_m::asm::delay(1000);
     pac::CLOCKS.clk_hstx_div().write(|w| w.set_int(1));
@@ -914,7 +1013,7 @@ unsafe fn restart_output() -> bool {
         ok = false;
         ABORT_FAIL.fetch_add(1, Ordering::Relaxed);
     }
-    let first = &BACK_PORCH[FINE_STEP as usize];
+    let first = &mode().back_porch[FINE_STEP as usize];
     dma_setup(CH_PING, CH_PONG, first);
     dma_setup(CH_PONG, CH_PING, first);
     DBG.store(14, Ordering::Relaxed);
@@ -929,13 +1028,16 @@ unsafe fn restart_output() -> bool {
 
 pub fn run() -> ! {
     STAGE.store(1, Ordering::Relaxed);
+    // A profile with another width also has another pixel clock, so switching to
+    // it reboots (profile::needs_reboot) and comes through here again.
+    WIDE.store(profile::active().layout.width > WIDTH, Ordering::Relaxed);
     init_clock_and_reset();
     STAGE.store(2, Ordering::Relaxed);
     unsafe { init_hstx() };
     STAGE.store(3, Ordering::Relaxed);
     init_pins();
     STAGE.store(4, Ordering::Relaxed);
-    let rgbi4_lut = build_lut(profile::active().palette);
+    let luts = Luts { rgbi4: build_lut(profile::active().palette), mono: build_mono_lut() };
     // Every format's LUTs up front, so a live switch to EGA 350 only has
     // to pick them (building lut2 takes far longer than an output line).
     if crate::board::HAS_EGA {
@@ -950,7 +1052,7 @@ pub fn run() -> ! {
     });
 
     // Ping and pong start with two blank lines.
-    let first = &BACK_PORCH[FINE_STEP as usize];
+    let first = &mode().back_porch[FINE_STEP as usize];
 
     dma_setup(CH_PING, CH_PONG, first);
     dma_setup(CH_PONG, CH_PING, first);
@@ -960,7 +1062,7 @@ pub fn run() -> ! {
 
     STAGE.store(5, Ordering::Relaxed);
 
-    output_loop(&rgbi4_lut)
+    output_loop(&luts)
 }
 
 #[derive(Clone, Copy)]
@@ -985,8 +1087,9 @@ fn fine_step(total: i32, n: u32, i: u32) -> i32 {
 /// The real-time part. Placed in RAM so it never waits on the flash cache.
 #[inline(never)]
 #[link_section = ".data.hdmi_loop"]
-fn output_loop(rgbi4: &[u32; 256]) -> ! {
-    let mut lut = pixel_lut(profile::active().layout.format, rgbi4);
+fn output_loop(luts: &Luts) -> ! {
+    let m = mode();
+    let mut lut = pixel_lut(profile::active().layout.format, luts);
     let mut phase = Phase::Sync(0);
     let mut ch = CH_PING;
     let mut pending: Option<Pending> = None;
@@ -1084,18 +1187,18 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
         match phase {
             Phase::FrontPorch => {
                 kind = 0;
-                (addr, count) = (VFRONT_PORCH.as_ptr(), VFRONT_PORCH.len());
+                (addr, count) = (m.front_porch.as_ptr(), m.front_len);
                 phase = Phase::Sync(0);
             }
             Phase::Sync(i) => {
                 kind = (1 << 24) | i;
-                (addr, count) = (VBLANK_VSYNC_ON.as_ptr(), VBLANK_VSYNC_ON.len());
-                phase = if i + 1 < V_SYNC_WIDTH { Phase::Sync(i + 1) } else { Phase::BackPorch(0) };
+                (addr, count) = (m.vsync_line.as_ptr(), m.vsync_line.len());
+                phase = if i + 1 < m.v_sync { Phase::Sync(i + 1) } else { Phase::BackPorch(0) };
             }
             Phase::BackPorch(i) => {
                 kind = (2 << 24) | i;
                 let k = fine_step(fine, bp_lines, i);
-                let list = &BACK_PORCH[(k + FINE_STEP) as usize];
+                let list = &m.back_porch[(k + FINE_STEP) as usize];
                 (addr, count) = (list.as_ptr(), list.len());
                 if i + 1 < bp_lines {
                     phase = Phase::BackPorch(i + 1);
@@ -1107,13 +1210,13 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
             Phase::Active(a) => {
                 kind = (3 << 24) | a;
                 match &lut {
-                    PixelLut::Ega6(..) => {
+                    PixelLut::Ega6(..) | PixelLut::Mono2(..) => {
                         // Letterbox: EGA_BORDER blank + EGA_LINES real rows
                         // (1:1) + EGA_BORDER blank. Row 0 is queued at the
                         // reference point; each row then converts while the
                         // one before it is on screen.
                         if a < EGA_BORDER || a >= EGA_BORDER + EGA_LINES {
-                            (addr, count) = (blank_active_line(), LINE_WORDS);
+                            (addr, count) = (blank_active_line(), m.line_words);
                         } else {
                             let s = (a - EGA_BORDER) as usize; // captured line 0..349
                             if let Some(p) = pending.as_mut() {
@@ -1122,7 +1225,7 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                                     pending = None;
                                 }
                             }
-                            (addr, count) = (linebuf(s) as *const u32, LINE_WORDS);
+                            (addr, count) = (linebuf(s) as *const u32, m.line_words);
                             if s + 1 < EGA_LINES as usize {
                                 queue_line = Some(s + 1);
                             }
@@ -1137,7 +1240,7 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                                 pending = None;
                             }
                         }
-                        (addr, count) = (linebuf(s) as *const u32, LINE_WORDS);
+                        (addr, count) = (linebuf(s) as *const u32, m.line_words);
                         // Second copy of line s: queue the conversion of s+1.
                         if a % 2 == 1 && s + 1 < LINES {
                             queue_line = Some(s + 1);
@@ -1216,7 +1319,7 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                         p.finish(&lut);
                     }
                     pending = None;
-                    lut = pixel_lut(profile::active().layout.format, rgbi4);
+                    lut = pixel_lut(profile::active().layout.format, luts);
                     t = tuning(&lut);
                     live_hold = LIVE_HOLD_FRAMES;
                     grace = SWITCH_GRACE;
@@ -1226,7 +1329,9 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                 // A layout that can't hold a frame (EGA 350-line) is only safe
                 // genlocked (see EGA_TUNING), so it ignores the Low latency
                 // setting - a saved slot may well have it off.
-                let genlock = GENLOCK.load(Ordering::Relaxed) || !hold_ok;
+                // MDA's 50 Hz can't be followed at all, so it ignores it too.
+                let genlock = (GENLOCK.load(Ordering::Relaxed) || !hold_ok)
+                    && !matches!(lut, PixelLut::Mono2(..));
                 let period_words = PERIOD_WORDS.load(Ordering::Relaxed);
                 // Newest complete EGA frame (buffer index), see below.
                 let mut newest_buf: Option<usize> = None;
@@ -1320,7 +1425,7 @@ fn output_loop(rgbi4: &[u32; 256]) -> ! {
                             slew_run = 0;
                         }
                         let lines =
-                            (-(e_words * t.px_per_word) / H_TOTAL).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
+                            (-(e_words * t.px_per_word) / m.h_total).clamp(-MAX_LINE_SLEW, MAX_LINE_SLEW);
                         bp_lines = (t.bp_nominal as i32 + lines) as u32;
                         ADJUST.store(lines * 1000, Ordering::Relaxed);
                     } else {

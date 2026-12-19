@@ -94,8 +94,8 @@ fn clock_config() -> ClockConfig {
     }
     c.usb_clk = None; // USB and ADC are unused; PLL_USB drives HSTX
     c.adc_clk = None;
-    // clk_peri (the EEPROM's I2C) from PLL_USB, the same 126 MHz for every
-    // profile, so it doesn't change when clock.rs moves clk_sys.
+    // clk_peri (the EEPROM's I2C) from PLL_USB, which never changes without a
+    // reboot, so it doesn't change when clock.rs moves clk_sys.
     c.peri_clk_src = Some(PeriClkSrc::PllUsb);
     c
 }

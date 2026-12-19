@@ -70,8 +70,8 @@
 //!
 //! RGBI frames are 640 x 240 at 4 bits per pixel: 200 active lines plus 20
 //! border lines above and below, so line doubling gives exactly 640 x 480. EGA
-//! 350-line frames are 640 x 350 at 6 bits per pixel. The frame buffers are
-//! shared by the capture task, the HDMI output (core 1) and calibration.
+//! 350-line frames are 640 x 350 at 6 bits per pixel, MDA frames 720 x 350 at 2.
+//! The frame buffers are shared by the capture task, the HDMI output (core 1) and calibration.
 //!
 //! The pins are listed in board.rs. The inputs need 5 V to 3.3 V conversion (a
 //! 74LVC245 or similar).
@@ -110,6 +110,9 @@ pub enum SampleFormat {
     /// EGA 350-line: 6 bits/pixel, 5 pixels packed per 32-bit word (the low 2
     /// bits unused; see the sampler program in `Capture::new`).
     Ega6,
+    /// MDA/Hercules: 2 bits/pixel (bit 0 = intensity, bit 1 = video), 16
+    /// pixels packed per 32-bit word.
+    Mono2,
 }
 
 /// The shape of a captured frame and how many buffers `FrameStore` keeps for
@@ -117,6 +120,8 @@ pub enum SampleFormat {
 /// active profile.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
+    /// Dots captured per line.
+    pub width: usize,
     pub words_per_line: usize,
     pub lines: usize,
     /// With `hold_ok`: 1 capturing + 1 newest complete + 1 per consumer.
@@ -143,16 +148,21 @@ impl Layout {
 /// lines each side). 4 buffers: 1 capturing + 1 ready + 1 for each of the two
 /// consumers.
 pub const RGBI4: Layout =
-    Layout { words_per_line: WORDS_PER_LINE, lines: LINES, bufs: 4, hold_ok: true, format: SampleFormat::Rgbi4 };
+    Layout { width: WIDTH, words_per_line: WORDS_PER_LINE, lines: LINES, bufs: 4, hold_ok: true, format: SampleFormat::Rgbi4 };
 
 /// EGA 350-line: 6 bits/pixel, 5 pixels per word (640 / 5 = 128 words/line).
 /// Only 2 buffers fit (3 would take 537,600 bytes, more than the RP2350's whole
 /// RAM), so `hold_ok` is false.
 pub const EGA6: Layout =
-    Layout { words_per_line: WIDTH / 5, lines: 350, bufs: 2, hold_ok: false, format: SampleFormat::Ega6 };
+    Layout { width: WIDTH, words_per_line: WIDTH / 5, lines: 350, bufs: 2, hold_ok: false, format: SampleFormat::Ega6 };
+
+/// MDA/Hercules: 720 dots, 2 bits/pixel, 16 pixels per word (45 words/line).
+/// Small enough for the full 4 buffers.
+pub const MONO2: Layout =
+    Layout { width: 720, words_per_line: 720 / 16, lines: 350, bufs: 4, hold_ok: true, format: SampleFormat::Mono2 };
 
 /// Largest layout across every profile; sizes the shared arena.
-const MAX_ARENA_WORDS: usize = max_usize(RGBI4.total_words(), EGA6.total_words());
+const MAX_ARENA_WORDS: usize = max_usize(MONO2.total_words(), max_usize(RGBI4.total_words(), EGA6.total_words()));
 
 const fn max_usize(a: usize, b: usize) -> usize {
     if a > b { a } else { b }
@@ -381,8 +391,10 @@ pub struct Capture<const N: usize> {
     origin_timing: u8,
     origin_sample_rgbi4: u8,
     origin_sample_ega6: u8,
+    origin_sample_mono2: u8,
     cfg_sample_rgbi4: Config<'static, PIO0>,
     cfg_sample_ega6: Config<'static, PIO0>,
+    cfg_sample_mono2: Config<'static, PIO0>,
     frame_cfg: u32,
 }
 
@@ -473,9 +485,23 @@ impl<const N: usize> Capture<N> {
             ".wrap",
         );
 
+        // MDA 2-bit sampler: reads I and B' (the MDA's intensity and video pins,
+        // next to each other on rev2 and the kit), autopush every 16 pixels.
+        let sample_mono2_prg = pio_asm!(
+            "    pull block",           // one-time: OSR = pixels - 1
+            ".wrap_target",
+            "    wait 1 irq 4",         // also clears the flag
+            "    mov x, osr",
+            "pixel:",
+            "    in pins, 2 [9]",       // 10 clocks
+            "    jmp x-- pixel",        // +1 = 11 clocks per pixel
+            ".wrap",
+        );
+
         let timing = common.load_program(&timing_prg.program);
         let sample_rgbi4 = common.load_program(&sample_prg.program);
         let sample_ega6 = common.load_program(&sample_ega6_prg.program);
+        let sample_mono2 = common.load_program(&sample_mono2_prg.program);
 
         let in_pins: [&Pin<'static, PIO0>; N] = core::array::from_fn(|i| &pins[i]);
         let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2/kit, 0 on rev1
@@ -519,12 +545,27 @@ impl<const N: usize> Capture<N> {
             auto_fill: false,
         };
 
+        let mut cfg_sample_mono2 = Config::default();
+        cfg_sample_mono2.use_program(&sample_mono2, &[]);
+        cfg_sample_mono2.set_in_pins(&in_pins[3..]); // from I
+        cfg_sample_mono2.shift_in = ShiftConfig {
+            threshold: 32,
+            direction: ShiftDirection::Right,
+            auto_fill: true,
+        };
+        cfg_sample_mono2.shift_out = ShiftConfig {
+            threshold: 32,
+            direction: ShiftDirection::Right,
+            auto_fill: false,
+        };
+
         // `start()` picks the right one per the active profile's layout.
         sm_sample.set_config(&cfg_sample_rgbi4);
 
         let origin_timing = timing.origin;
         let origin_sample_rgbi4 = sample_rgbi4.origin;
         let origin_sample_ega6 = sample_ega6.origin;
+        let origin_sample_mono2 = sample_mono2.origin;
 
         Self {
             _common: common,
@@ -536,8 +577,10 @@ impl<const N: usize> Capture<N> {
             origin_timing,
             origin_sample_rgbi4,
             origin_sample_ega6,
+            origin_sample_mono2,
             cfg_sample_rgbi4,
             cfg_sample_ega6,
+            cfg_sample_mono2,
             frame_cfg: 0,
         }
     }
@@ -557,6 +600,7 @@ impl<const N: usize> Capture<N> {
         let (cfg, origin_sample) = match layout.format {
             SampleFormat::Rgbi4 => (self.cfg_sample_rgbi4, self.origin_sample_rgbi4),
             SampleFormat::Ega6 => (self.cfg_sample_ega6, self.origin_sample_ega6),
+            SampleFormat::Mono2 => (self.cfg_sample_mono2, self.origin_sample_mono2),
         };
         self.sm_sample.set_config(&cfg);
 
@@ -575,7 +619,7 @@ impl<const N: usize> Capture<N> {
         let _ = self.sm_timing.tx().try_push(p.hdelay);
         let _ = self.sm_timing.tx().try_push(self.frame_cfg);
         let _ = self.sm_timing.tx().try_push(self.frame_cfg);
-        let _ = self.sm_sample.tx().try_push(WIDTH as u32 - 1);
+        let _ = self.sm_sample.tx().try_push(layout.width as u32 - 1);
 
         self.sm_sample.set_enable(true);
         self.sm_timing.set_enable(true);

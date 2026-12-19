@@ -1,8 +1,8 @@
 //! Live clk_sys changes, for switching between profile families (157.5,
 //! 176 and 178.8 MHz) without a reboot.
 //!
-//! The HDMI pixel clock (clk_hstx) comes from PLL_USB, which every profile
-//! shares, so only PLL_SYS changes. While it relocks, clk_sys runs from
+//! The HDMI pixel clock (clk_hstx) comes from PLL_USB, which every profile but
+//! MDA shares (switching to or from MDA reboots), so only PLL_SYS changes. While it relocks, clk_sys runs from
 //! PLL_USB (126 MHz), passing through clk_ref (12 MHz) only for the
 //! register writes of each glitchless switch, so core 1 and the HDMI DMA
 //! keep feeding the output and the monitor keeps sync.

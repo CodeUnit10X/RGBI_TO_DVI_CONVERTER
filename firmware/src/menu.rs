@@ -479,6 +479,16 @@ impl Menu {
                     n += 1;
                 }
             }
+            SampleFormat::Mono2 => {
+                // 16 dots per word, 2 bits each, leftmost in the low bits.
+                let wpl = prof.layout.words_per_line;
+                for y in 0..prof.layout.lines {
+                    let px = |x: usize| (rd(y * wpl + x / 16) >> (2 * (x % 16))) & 3;
+                    l += (px(0) != 0) as u32;
+                    r += (px(prof.layout.width - 1) != 0) as u32;
+                    n += 1;
+                }
+            }
         }
         Some((l, r, n))
     }

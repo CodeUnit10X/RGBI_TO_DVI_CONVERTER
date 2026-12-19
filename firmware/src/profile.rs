@@ -10,10 +10,10 @@
 //!
 //!   * 14.31818 MHz (Tandy, CGA, PCjr, Plantronics, EGA 200) -> 157.5 MHz
 //!   * 16.000 MHz   (C128 VDC)                               -> 176.0 MHz
-//!   * 16.257 MHz   (EGA 350)                                -> 178.8 MHz
+//!   * 16.257 MHz   (EGA 350, MDA/Hercules)                  -> 178.8 MHz
 //!
 //! Switching profiles is done live, moving clk_sys if needed (clock.rs). If
-//! that fails the chip reboots into the new profile: the choice is stored in
+//! that fails, or the HDMI pixel clock changes (to or from MDA), the chip reboots into the new profile: the choice is stored in
 //! the watchdog scratch registers, which survive a watchdog reset, and `main`
 //! reads it before configuring the clocks.
 //!
@@ -28,7 +28,7 @@ use crate::sync::Phase;
 use crate::board;
 use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
 #[cfg(any(feature = "rev2", feature = "kit"))]
-use crate::capture::EGA6;
+use crate::capture::{EGA6, MONO2};
 
 /// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes color.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,8 @@ pub enum Card {
     Cga,
     C128,
     Ega,
+    #[cfg_attr(feature = "rev1", allow(dead_code))]
+    Mono,
 }
 
 pub struct Profile {
@@ -68,7 +70,8 @@ pub struct Profile {
     pub post_div2: u32,
     /// PLL_USB settings (clk_hstx, which drives the HSTX pixel clock at
     /// clk_hstx / 5) from the same 12 MHz crystal. Every profile uses 126 MHz
-    /// (25.2 MHz pixel clock, 640x480 timing); see the EGA 350 entry for why.
+    /// (25.2 MHz pixel clock, 640x480 timing; see the EGA 350 entry for why),
+    /// except MDA: 135 MHz (27 MHz, 720x480).
     pub usb_refdiv: u32,
     pub usb_fbdiv: u32,
     pub usb_post_div1: u32,
@@ -131,8 +134,8 @@ impl Profile {
 /// wire EGA's secondary color inputs (`board::HAS_EGA`): without them its
 /// 6-bit sampler would read HSYNC/VSYNC as color bits. EGA 200 is therefore
 /// index 4 on rev1 and 5 on the others, which is safe because boards don't
-/// share saved records.
-pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
+/// share saved records. MDA needs pin 7 (B'), so it is left out of rev1 too.
+pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
     // Tandy Video I. hdelay_dots is tuned for the BIOS video modes: measured
     // on a 1000 SX's built-in video (1-dot border screen, Info Edges line), the
     // exact values are 180, 178, 181, 176 and 174 dots in modes 4, 6, 8, 9 and
@@ -333,6 +336,43 @@ pub static PROFILES: [Profile; 5 + board::HAS_EGA as usize] = [
         genlock: true,
         layout: RGBI4,
     },
+    #[cfg(any(feature = "rev2", feature = "kit"))]
+    // MDA and Hercules, and an EGA card set up for a monochrome monitor: 16.257
+    // MHz, 882 dots (98 characters x 9) and 370 lines, so 18.43 kHz and 49.8 Hz.
+    // Video is on DE-9 pin 7 (EGA's B') and intensity on pin 6.
+    //
+    // 720 dots need a wider output than 640x480, so this one uses 720x480 (27
+    // MHz pixel clock). 50 Hz can't genlock to its 59.94 Hz: complete frames
+    // are shown, every fifth one twice.
+    //
+    // hdelay_dots and vskip are exact on a real EGA card in mode 7 (text): with
+    // the screen full of solid blocks the Info page reads R350, and L350 less
+    // the row with the prompt. Hercules graphics and a real MDA are untested.
+    Profile {
+        name: "MDA/HERC",
+        card: Card::Mono,
+        note: "MONO 720x350 50Hz",
+        sys_hz: 178_800_000,
+        refdiv: 2,
+        fbdiv: 149,
+        post_div1: 5,
+        post_div2: 1,
+        usb_refdiv: 1,
+        usb_fbdiv: 90,
+        usb_post_div1: 4,
+        usb_post_div2: 2,
+        hsync_hz: 18_432.0,
+        vsync_hz: 49.8,
+        sync_phase: None,
+        lines: 370,
+        active_lines: 350,
+        border: 0,
+        hdelay_dots: 159,
+        vskip: 19,
+        palette: Palette::Cga,
+        genlock: false,
+        layout: MONO2,
+    },
 ];
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -350,7 +390,7 @@ pub fn set_active(i: usize) {
 }
 
 /// Switching needs a reboot if clk_hstx or the palette (both fixed when core 1
-/// starts) would change. No two current profiles differ in these. A clk_sys
+/// starts) would change. Only MDA differs from the others in these. A clk_sys
 /// change doesn't need one: see `family_change`.
 pub fn needs_reboot(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);

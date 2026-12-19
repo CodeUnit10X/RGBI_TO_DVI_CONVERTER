@@ -17,6 +17,7 @@
 //!   VSYNC (the frame split in two). A real mode change (a new stable count)
 //!   is not counted.
 //! - `LINE_HZ`, `FRAME_MHZ`: rates averaged over about a second.
+//! - `LINE_HZ_FAST`: the line rate over about 0.2 s, for auto-detect.
 //! - `phase()`, `LEAD_NS`: how long VSYNC's leading edge comes before HSYNC's,
 //!   from PIO1 SM1. It tells some video hardware apart: see `Phase`.
 //! - `secondary()`: whether EGA's secondary blue (B') carries its own video, from
@@ -34,6 +35,9 @@ use crate::capture::{PIN_HSYNC, PIN_VSYNC};
 pub static LINES: AtomicU32 = AtomicU32::new(0);
 pub static ERRORS: AtomicU32 = AtomicU32::new(0);
 pub static LINE_HZ: AtomicU32 = AtomicU32::new(0);
+/// 0 from a new line count until its first reading, so it never describes the
+/// mode before.
+pub static LINE_HZ_FAST: AtomicU32 = AtomicU32::new(0);
 pub static FRAME_MHZ: AtomicU32 = AtomicU32::new(0);
 /// Time from VSYNC's leading edge to HSYNC being asserted, in ns (0 if HSYNC
 /// already is). Only meaningful while `phase()` is known or `LINES` is not 0.
@@ -104,8 +108,47 @@ const PHASE_RUN: u32 = 30;
 const SETTLE: u32 = 10;
 /// Anything above this is a partial or start-up count.
 const MAX_LINES: u32 = 1024;
-/// Rate averaging window.
+/// Rate averaging windows, for the Info page and for auto-detect.
 const WINDOW_US: u64 = 1_000_000;
+const FAST_WINDOW_US: u64 = 200_000;
+
+/// Measures rates between two fresh timestamps at least `LEN` us apart.
+struct RateWindow<const LEN: u64> {
+    start: Option<u64>,
+    lines: u32,
+    frames: u32,
+}
+
+impl<const LEN: u64> RateWindow<LEN> {
+    const fn new() -> Self {
+        Self { start: None, lines: 0, frames: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.start = None;
+    }
+
+    /// Add a frame of `n` lines that ended at `now` (us). Returns the line rate
+    /// in Hz and the frame rate in mHz when a window ends.
+    fn add(&mut self, n: u32, now: u64, fresh: bool) -> Option<(u32, u32)> {
+        let Some(t0) = self.start else {
+            if fresh {
+                *self = Self { start: Some(now), lines: 0, frames: 0 };
+            }
+            return None;
+        };
+        self.lines += n;
+        self.frames += 1;
+        let us = now - t0;
+        if !fresh || us < LEN {
+            return None;
+        }
+        let hz = (self.lines as u64 * 1_000_000 / us) as u32;
+        let mhz = (self.frames as u64 * 1_000_000_000 / us) as u32;
+        *self = Self { start: Some(now), lines: 0, frames: 0 };
+        Some((hz, mhz))
+    }
+}
 
 pub struct SyncCounter {
     _common: Common<'static, PIO1>,
@@ -260,9 +303,8 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
     let (mut ph_cand, mut ph_run) = (None, 0u32);
     // Frames in a row with B' active.
     let mut sec_run = 0u32;
-    // Rate window: start time, lines and frames since.
-    let mut win: Option<Instant> = None;
-    let (mut win_lines, mut win_frames) = (0u32, 0u32);
+    let mut win = RateWindow::<WINDOW_US>::new();
+    let mut fast = RateWindow::<FAST_WINDOW_US>::new();
 
     loop {
         // A count that waited in the FIFO has a late timestamp, and a full
@@ -278,13 +320,15 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
             run = 0;
             pending = 0;
             settle = SETTLE;
-            win = None;
+            win.reset();
+            fast.reset();
             ph_run = 0;
             sec_run = 0;
             PHASE.store(0, Relaxed);
             SECONDARY.store(false, Relaxed);
             LINES.store(0, Relaxed);
             LINE_HZ.store(0, Relaxed);
+            LINE_HZ_FAST.store(0, Relaxed);
             FRAME_MHZ.store(0, Relaxed);
             continue;
         };
@@ -300,11 +344,13 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
         let lead = c.take_lead();
         let second = c.take_second();
         if lost {
-            win = None;
+            win.reset();
+            fast.reset();
         }
         if settle > 0 || n == 0 || n > MAX_LINES {
             settle = settle.saturating_sub(1);
-            win = None;
+            win.reset();
+            fast.reset();
             ph_run = 0;
             sec_run = 0;
             continue;
@@ -352,28 +398,20 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
             stable = n;
             pending = 0;
             LINES.store(n, Relaxed);
+            // Rates so far may mix in the old mode.
+            LINE_HZ_FAST.store(0, Relaxed);
+            win.reset();
+            fast.reset();
         }
 
-        // Rates, between two fresh timestamps about a second apart.
-        match win {
-            None if fresh => {
-                win = Some(now);
-                win_lines = 0;
-                win_frames = 0;
-            }
-            None => {}
-            Some(t0) => {
-                win_lines += n;
-                win_frames += 1;
-                let us = (now - t0).as_micros();
-                if fresh && us >= WINDOW_US {
-                    LINE_HZ.store((win_lines as u64 * 1_000_000 / us) as u32, Relaxed);
-                    FRAME_MHZ.store((win_frames as u64 * 1_000_000_000 / us) as u32, Relaxed);
-                    win = Some(now);
-                    win_lines = 0;
-                    win_frames = 0;
-                }
-            }
+        // Rates.
+        let us = now.as_micros();
+        if let Some((hz, mhz)) = win.add(n, us, fresh) {
+            LINE_HZ.store(hz, Relaxed);
+            FRAME_MHZ.store(mhz, Relaxed);
+        }
+        if let Some((hz, _)) = fast.add(n, us, fresh) {
+            LINE_HZ_FAST.store(hz, Relaxed);
         }
     }
 }

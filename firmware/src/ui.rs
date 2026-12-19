@@ -101,7 +101,9 @@ pub async fn ui_task(mut a: Actions) -> ! {
         banner_until = Some(Instant::now() + Duration::from_secs(5));
     }
     loop {
-        let button = menu::BUTTONS.receive().with_timeout(Duration::from_millis(250)).await.ok();
+        // Ticks faster with the menu closed, so auto-detect reacts sooner.
+        let tick = Duration::from_millis(if menu.open { 250 } else { 50 });
+        let button = menu::BUTTONS.receive().with_timeout(tick).await.ok();
 
         // Direction switch: menu navigation.
         if let Some(k) = button {

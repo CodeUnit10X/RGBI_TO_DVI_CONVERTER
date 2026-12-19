@@ -51,7 +51,26 @@ pub enum Card {
     Mono,
 }
 
+/// HDMI frame timing (hdmi.rs's `VideoMode` and `Tuning`). All but `Mono` share
+/// the 25.2 MHz pixel clock, so the output changes between them live.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutputFrame {
+    /// 640x480, 801 x 525 total: 59.925 Hz.
+    Standard,
+    /// 640x480, 801 x 527 total: 59.70 Hz.
+    #[cfg_attr(feature = "rev1", allow(dead_code))]
+    Ega350,
+    /// 640x480, 802 x 532 total: 59.063 Hz.
+    #[cfg_attr(feature = "rev1", allow(dead_code))]
+    Ega40,
+    /// 720x480, 858 x 525 total: 59.94 Hz.
+    #[cfg_attr(feature = "rev1", allow(dead_code))]
+    Mono,
+}
+
 pub struct Profile {
+    /// The HDMI frame it is shown in.
+    pub output: OutputFrame,
     /// Menu label, at most 12 characters: the card or machine, plus the
     /// mode family when one card needs several profiles.
     pub name: &'static str,
@@ -134,8 +153,9 @@ impl Profile {
 /// wire EGA's secondary color inputs (`board::HAS_EGA`): without them its
 /// 6-bit sampler would read HSYNC/VSYNC as color bits. EGA 200 is therefore
 /// index 4 on rev1 and 5 on the others, which is safe because boards don't
-/// share saved records. MDA needs pin 7 (B'), so it is left out of rev1 too.
-pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
+/// share saved records. MDA needs pin 7 (B'), so it is left out of rev1 too, and so is
+/// EGA 40-column text.
+pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
     // Tandy Video I. hdelay_dots is tuned for the BIOS video modes: measured
     // on a 1000 SX's built-in video (1-dot border screen, Info Edges line), the
     // exact values are 180, 178, 181, 176 and 174 dots in modes 4, 6, 8, 9 and
@@ -166,6 +186,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: true,
         layout: RGBI4,
+        output: OutputFrame::Standard,
     },
     // Tandy Video II: same timing as Video I but centered for the Tandy 1000
     // RL, and probably the other machines with later Tandy video. On an RL,
@@ -197,6 +218,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: true,
         layout: RGBI4,
+        output: OutputFrame::Standard,
     },
     // IBM CGA and Plantronics ColorPlus (6845, 14.318 MHz). Nominal 80-column
     // timing: HSYNC is 10 characters wide and the picture starts 192 dots
@@ -228,6 +250,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: true,
         layout: RGBI4,
+        output: OutputFrame::Standard,
     },
     // Commodore 128 80-column VDC (8563), default registers: 16 MHz dot clock,
     // 127 characters x 8 = 1016 dots per line, 33 character rows x 8 = 264
@@ -258,6 +281,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: false,
         layout: RGBI4,
+        output: OutputFrame::Standard,
     },
     #[cfg(any(feature = "rev2", feature = "kit"))]
     // EGA 350-line (mode 10h / 8x14 text), 21.85 kHz line rate. clk_sys needs
@@ -290,7 +314,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         usb_fbdiv: 126,
         usb_post_div1: 6,
         usb_post_div2: 2,
-        hsync_hz: 21_900.0,
+        hsync_hz: 21_851.0,
         vsync_hz: 59.7,
         sync_phase: None,
         lines: 366,
@@ -301,6 +325,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: true,
         layout: EGA6,
+        output: OutputFrame::Ega350,
     },
     // EGA card in its 200-line modes (0-7, 0Dh 320x200x16, 0Eh 640x200x16).
     // The card then sends the same signal as CGA (15.70 kHz, 262 lines,
@@ -335,6 +360,7 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: true,
         layout: RGBI4,
+        output: OutputFrame::Standard,
     },
     #[cfg(any(feature = "rev2", feature = "kit"))]
     // MDA and Hercules, and an EGA card set up for a monochrome monitor: 16.257
@@ -372,6 +398,42 @@ pub static PROFILES: [Profile; 5 + 2 * board::HAS_EGA as usize] = [
         palette: Palette::Cga,
         genlock: false,
         layout: MONO2,
+        output: OutputFrame::Mono,
+    },
+    #[cfg(any(feature = "rev2", feature = "kit"))]
+    // EGA 40-column text (modes 0 and 1) on an enhanced color monitor setting.
+    // Sierra's AGI games use it for text screens. Same clock and 366 lines as
+    // EGA 350, but 752 dots per line instead of 744, so 21.62 kHz and 59.07 Hz.
+    // EGA 350's output frame can't follow that, so it has its own
+    // (`OutputFrame::Ega40`).
+    //
+    // Measured on a real EGA card: Info reads 366 lines, 21.62k, 59.07 Hz.
+    // hdelay_dots and vskip are exact with the screen full of solid blocks.
+    Profile {
+        name: "EGA 350 40C",
+        card: Card::Ega,
+        note: "EGA 40-COLUMN TEXT",
+        sys_hz: 178_800_000,
+        refdiv: 2,
+        fbdiv: 149,
+        post_div1: 5,
+        post_div2: 1,
+        usb_refdiv: 1,
+        usb_fbdiv: 126,
+        usb_post_div1: 6,
+        usb_post_div2: 2,
+        hsync_hz: 21_618.0,
+        vsync_hz: 59.07,
+        sync_phase: None,
+        lines: 366,
+        active_lines: 350,
+        border: 0,
+        hdelay_dots: 109,
+        vskip: 15,
+        palette: Palette::Cga,
+        genlock: true,
+        layout: EGA6,
+        output: OutputFrame::Ega40,
     },
 ];
 
@@ -402,10 +464,10 @@ pub fn needs_reboot(from: usize, to: usize) -> bool {
 }
 
 /// Whether switching needs a live family switch (`Actions::change_family`):
-/// clk_sys or the layout changes.
+/// clk_sys, the layout or the output frame changes.
 pub fn family_change(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);
-    a.sys_hz != b.sys_hz || a.layout != b.layout
+    a.sys_hz != b.sys_hz || a.layout != b.layout || a.output != b.output
 }
 
 // ---- Persistence across the reboot ------------------------------------------

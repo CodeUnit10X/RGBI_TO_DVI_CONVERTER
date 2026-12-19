@@ -3,8 +3,8 @@
 //! 640 x 480, 801 x 525 total, with a 25.2 MHz pixel clock and 59.925 Hz frame
 //! rate. HDMI/DVI receivers reject pixel clocks of about 20 MHz and below (see
 //! profile.rs's EGA 350 entry), so every profile uses this one except MDA,
-//! which needs 720 dots: 720 x 480, 858 x 525 total, 27 MHz, 59.94 Hz. The mode
-//! is fixed when core 1 starts (`VideoMode`).
+//! which needs 720 dots: 720 x 480, 858 x 525 total, 27 MHz, 59.94 Hz. EGA
+//! 40-column text has a third frame, 802 x 532 (`VideoMode`).
 //!
 //! RGBI4 profiles show each of their 240 captured lines twice. EGA 350 shows
 //! its 350 lines once each, letterboxed, and differs in how it is genlocked
@@ -44,7 +44,7 @@ use crate::capture::{
     to_cga, CAPTURE_DMA_CH, CONSUMER_HDMI, FRAMES, LINES, WIDTH, WORDS_PER_LINE,
 };
 use crate::overlay::{self, OV_WORDS, OV_X_WORD, OV_Y};
-use crate::profile::{self, Palette};
+use crate::profile::{self, OutputFrame, Palette};
 
 /// 0 = not started, 1 = entered run(), 2 = clock and reset done,
 /// 3 = HSTX configured, 4 = pins set, 5 = DMA started (running).
@@ -164,7 +164,6 @@ const MAX_FRONT_PORCH: usize = 10;
 
 /// One output mode: its timing and the HSTX command lists for it.
 struct VideoMode {
-    h_active: u32,
     /// Pixels per line.
     h_total: i32,
     v_sync: u32,
@@ -189,17 +188,32 @@ struct VideoMode {
 /// 801-pixel line.
 #[link_section = ".data"]
 static MODE_640: VideoMode = video_mode([17, 96, 48, 640], [10, 2, V_BACK_PORCH]);
+/// 640x480 at 59.063 Hz for EGA 40-column text: 802 x 532, also at 25.2 MHz. The
+/// source's frame lasts 426,638 output pixels, 26 fewer than this one, so the fine
+/// control can hold it. No whole number of 801-pixel lines comes that close.
+#[link_section = ".data"]
+static MODE_640_EGA40: VideoMode = video_mode([18, 96, 48, 640], [10, 2, 40]);
 /// 720x480 at 59.94 Hz, 27 MHz (CEA-861's 480p). Both syncs are negative, as in
 /// 640x480.
 #[link_section = ".data"]
 static MODE_720: VideoMode = video_mode([16, 62, 60, 720], [9, 6, 30]);
 
-/// Set by `run` before anything uses `mode()`, then never changed.
-static WIDE: AtomicBool = AtomicBool::new(false);
+/// The mode for a profile's output frame. Ega350 is MODE_640 with a longer back
+/// porch (see `tuning`).
+#[inline(always)]
+fn video_mode_for(o: OutputFrame) -> &'static VideoMode {
+    match o {
+        OutputFrame::Standard | OutputFrame::Ega350 => &MODE_640,
+        OutputFrame::Ega40 => &MODE_640_EGA40,
+        OutputFrame::Mono => &MODE_720,
+    }
+}
 
+/// The active profile's mode. Core 1 only calls this where the profile can't be
+/// changing: at start-up and when a hold is released.
 #[inline(always)]
 fn mode() -> &'static VideoMode {
-    if WIDE.load(Ordering::Relaxed) { &MODE_720 } else { &MODE_640 }
+    video_mode_for(profile::active().output)
 }
 
 /// EGA6 and MDA letterbox: EGA_BORDER blank + EGA_LINES real + EGA_BORDER blank.
@@ -296,6 +310,10 @@ const EGA_TUNING: Tuning = Tuning {
     lock_words: 2 * EGA_WORDS_PER_LINE as i32,
 };
 
+/// EGA 40-column text: as EGA 350, in its own output frame. Its lines are 1%
+/// longer, which changes the numbers above too little to matter.
+const EGA40_TUNING: Tuning = Tuning { bp_nominal: MODE_640_EGA40.v_back, ..EGA_TUNING };
+
 /// MDA is never genlocked, so only bp_nominal matters. The rest keeps the phase
 /// shown on the Info page in range.
 const MONO_TUNING: Tuning = Tuning {
@@ -357,7 +375,6 @@ const fn video_mode(h: [u32; 4], v: [u32; 3]) -> VideoMode {
         k += 1;
     }
     VideoMode {
-        h_active: active,
         h_total: (fp + sync + bp + active) as i32,
         v_sync: v[1],
         v_back: v[2],
@@ -532,11 +549,12 @@ fn pixel_lut(format: crate::capture::SampleFormat, luts: &Luts) -> PixelLut<'_> 
     }
 }
 
-fn tuning(lut: &PixelLut) -> Tuning {
-    match lut {
-        PixelLut::Ega6(..) => EGA_TUNING,
-        PixelLut::Rgbi4(_) => RGBI4_TUNING,
-        PixelLut::Mono2(..) => MONO_TUNING,
+fn tuning(o: OutputFrame) -> Tuning {
+    match o {
+        OutputFrame::Standard => RGBI4_TUNING,
+        OutputFrame::Ega350 => EGA_TUNING,
+        OutputFrame::Ega40 => EGA40_TUNING,
+        OutputFrame::Mono => MONO_TUNING,
     }
 }
 
@@ -566,6 +584,7 @@ struct BlankLine(UnsafeCell<[u32; LINE_WORDS]>);
 unsafe impl Sync for BlankLine {}
 static BLANK_ACTIVE_LINE: BlankLine = BlankLine(UnsafeCell::new([0; LINE_WORDS]));
 
+#[inline(always)]
 fn init_blank_active_line() {
     let b = unsafe { &mut *BLANK_ACTIVE_LINE.0.get() };
     b[..CMD_WORDS].copy_from_slice(&mode().active_cmds);
@@ -576,6 +595,7 @@ fn blank_active_line() -> *const u32 {
     BLANK_ACTIVE_LINE.0.get() as *const u32
 }
 
+#[inline(always)]
 fn init_linebufs() {
     for i in 0..LINEBUFS {
         let b = unsafe { &mut *linebuf(i) };
@@ -674,17 +694,19 @@ fn convert_chunk_mono(lut: &[u32; 16], src: *const u32, buf: usize, from: usize,
     }
 }
 
+/// Centers the OSD box in a 720-pixel line (see `overlay_line`).
+const MONO_OV_SHIFT: usize = (720 - WIDTH) / 4;
+
 /// MDA source words converted per chunk (64 pixels).
 const CHUNK_MONO: usize = 4;
 
 /// Draw OSD row `ov` over a converted EGA6 or MDA line in buffer `buf`,
 /// centered as in RGBI4 modes (output pixel = overlay dot), through the RGBI4
-/// LUT. ~200 stores, done once per line when its conversion ends.
+/// LUT. `shift` is half of what the line has beyond 640 pixels, in 2-pixel words.
+/// ~200 stores, done once per line when its conversion ends.
 #[inline(always)]
-fn overlay_line(lut: &[u32; 256], ov: *const u32, buf: usize) {
+fn overlay_line(lut: &[u32; 256], ov: *const u32, buf: usize, shift: usize) {
     let dst = unsafe { &mut *linebuf(buf) };
-    // Half of what the mode has beyond 640 pixels, in 2-pixel words.
-    let shift = (mode().h_active as usize - WIDTH) / 4;
     for k in 0..OV_WORDS {
         let w = unsafe { read_volatile(ov.add(k)) };
         let o = CMD_WORDS + shift + (OV_X_WORD + k) * 4;
@@ -823,7 +845,7 @@ impl Pending {
                     convert_chunk_ega6(t1, t2, self.src, self.ov, self.line, self.pos, to);
                     self.pos = to;
                     if self.pos >= self.words_per_line && !self.ov.is_null() {
-                        overlay_line(t4, self.ov, self.line);
+                        overlay_line(t4, self.ov, self.line, 0);
                         self.ov = core::ptr::null();
                     }
                 }
@@ -832,7 +854,7 @@ impl Pending {
                     convert_chunk_mono(t, self.src, self.line, self.pos, to);
                     self.pos = to;
                     if self.pos >= self.words_per_line && !self.ov.is_null() {
-                        overlay_line(t4, self.ov, self.line);
+                        overlay_line(t4, self.ov, self.line, MONO_OV_SHIFT);
                         self.ov = core::ptr::null();
                     }
                 }
@@ -861,7 +883,7 @@ impl Pending {
                         // even (see step), so this range is always paired.
                         convert_chunk_ega6(t1, t2, self.fallback, self.ov, self.line, self.pos, self.words_per_line);
                         if !self.ov.is_null() {
-                            overlay_line(t4, self.ov, self.line);
+                            overlay_line(t4, self.ov, self.line, 0);
                             self.ov = core::ptr::null();
                         }
                     }
@@ -1028,9 +1050,6 @@ unsafe fn restart_output() -> bool {
 
 pub fn run() -> ! {
     STAGE.store(1, Ordering::Relaxed);
-    // A profile with another width also has another pixel clock, so switching to
-    // it reboots (profile::needs_reboot) and comes through here again.
-    WIDE.store(profile::active().layout.width > WIDTH, Ordering::Relaxed);
     init_clock_and_reset();
     STAGE.store(2, Ordering::Relaxed);
     unsafe { init_hstx() };
@@ -1088,7 +1107,7 @@ fn fine_step(total: i32, n: u32, i: u32) -> i32 {
 #[inline(never)]
 #[link_section = ".data.hdmi_loop"]
 fn output_loop(luts: &Luts) -> ! {
-    let m = mode();
+    let mut m = mode();
     let mut lut = pixel_lut(profile::active().layout.format, luts);
     let mut phase = Phase::Sync(0);
     let mut ch = CH_PING;
@@ -1101,7 +1120,7 @@ fn output_loop(luts: &Luts) -> ! {
     let mut stale: u32 = STALE_LIMIT;
 
     // Genlock numbers for this layout (changed with `lut` after a hold).
-    let mut t = tuning(&lut);
+    let mut t = tuning(profile::active().output);
     // In a hold (see HOLD), and frames left of the grace after one.
     let mut held = false;
     let mut grace: u32 = 0;
@@ -1320,7 +1339,13 @@ fn output_loop(luts: &Luts) -> ! {
                     }
                     pending = None;
                     lut = pixel_lut(profile::active().layout.format, luts);
-                    t = tuning(&lut);
+                    t = tuning(profile::active().output);
+                    // The output frame may differ too. Only blank lines are
+                    // queued at this point, so the active lines' command
+                    // prefixes are free to change.
+                    m = mode();
+                    init_linebufs();
+                    init_blank_active_line();
                     live_hold = LIVE_HOLD_FRAMES;
                     grace = SWITCH_GRACE;
                     HELD.store(false, Ordering::SeqCst);

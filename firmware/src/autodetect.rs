@@ -19,8 +19,9 @@
 //! stops fitting, the signal goes away for `LOST` (maybe another machine), or
 //! auto-detect is turned on again.
 //!
-//! When the source hasn't fit for `HOLD`, `pick` chooses a profile that does,
-//! with its default settings. `HOLD` is on top of the 8 frames sync.rs needs to
+//! When the source hasn't fit for `HOLD` (`HOLD_SLOW` if the line rate isn't
+//! known or only the signs object), `pick` chooses a profile that does, with
+//! its default settings. The hold is on top of the 8 frames sync.rs needs to
 //! call a line count stable, so brief mode-set glitches don't trigger a switch.
 //! A source that nothing fits is left alone. The target always fits what was
 //! measured, so the switch can't loop.
@@ -39,22 +40,24 @@ pub static ENABLED: AtomicBool = AtomicBool::new(false);
 /// say so.
 pub static ANNOUNCE: AtomicBool = AtomicBool::new(false);
 
-/// How long the source must keep not fitting before switching.
-const HOLD: Duration = Duration::from_millis(1000);
+/// How long the source must keep not fitting before switching. Longer than two
+/// `LINE_HZ_FAST` windows take to disagree with the active profile by chance.
+const HOLD: Duration = Duration::from_millis(400);
+const HOLD_SLOW: Duration = Duration::from_millis(1000);
 /// How long the signal must be gone before the user's choice of profile no
 /// longer counts. Longer than a mode change takes.
 const LOST: Duration = Duration::from_millis(2000);
 
 /// Whether `p` fits a source with `lines` per frame at `line_hz`. Lines match
 /// within 1, since some profile counts are nominal (EGA 350's 366 could really
-/// be 367). The line rate matches within 1%, which separates 15.70 kHz from
-/// EGA's 21.85 kHz; a rate of 0 (not yet measured) matches on lines alone.
+/// be 367). The line rate matches within 0.5%, which separates EGA's 21.85 kHz
+/// from its 40-column text at 21.62 kHz (1.1% lower); a rate of 0 (not yet measured) matches on lines alone.
 /// Where two profiles fit (263 lines is within 1 of Tandy's 262 and the C128's
 /// 264), `pick` prefers the exact count.
 pub fn fits(p: &Profile, lines: u32, line_hz: u32) -> bool {
     let rate_ok = line_hz == 0 || {
         let want = p.hsync_hz as u32;
-        line_hz.abs_diff(want) * 100 <= want
+        line_hz.abs_diff(want) * 200 <= want
     };
     lines.abs_diff(p.lines) <= 1 && rate_ok
 }
@@ -136,18 +139,21 @@ impl Detector {
         self.seen = true;
         self.lost = None;
 
-        let hz = sync::LINE_HZ.load(Relaxed);
+        let hz = sync::LINE_HZ_FAST.load(Relaxed);
         let signs = Signs::read();
         let p = &PROFILES[active];
-        if fits(p, lines, hz) && (self.chosen || !signs.rule_out(p)) {
+        let timing_ok = fits(p, lines, hz);
+        if timing_ok && (self.chosen || !signs.rule_out(p)) {
             self.since = None;
             return None;
         }
-        if now - *self.since.get_or_insert(now) < HOLD {
+        let hold = if timing_ok || hz == 0 { HOLD_SLOW } else { HOLD };
+        if now - *self.since.get_or_insert(now) < hold {
             return None;
         }
-        self.since = None;
+        // If nothing fits, keep looking: the next reading may.
         let to = pick(active, lines, hz, signs).filter(|&i| i != active)?;
+        self.since = None;
         self.chosen = false;
         Some(to)
     }

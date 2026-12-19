@@ -15,6 +15,7 @@ doubled, EGA 350-line is shown 1:1, letterboxed.
 | EGA 200 | EGA card in 200-line modes | 157.5 MHz |
 | C128 80COL | Commodore 128 VDC | 176 MHz |
 | EGA 350 | EGA card in 350-line modes, 64 colors (rev2 and kit) | 178.8 MHz |
+| EGA 350 40C | EGA 40-column text, such as Sierra's text screens (rev2 and kit) | 178.8 MHz |
 | MDA/HERC | MDA, Hercules, or an EGA card set up for a mono monitor (rev2 and kit) | 178.8 MHz |
 
 Switching profiles doesn't reboot, because only clk_sys changes

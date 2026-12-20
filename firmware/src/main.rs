@@ -69,9 +69,8 @@ static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::n
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    // A live switch to or from MDA reboots, as it needs another HDMI pixel
-    // clock (27 MHz); so does any switch that fails. After such a reboot,
-    // start the clocks with the requested profile.
+    // A live switch that fails reboots. After such a reboot, start the clocks
+    // with the requested profile.
     let boot_req = profile::take_reboot_request();
     let boot_auto = profile::take_auto_state();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));

@@ -97,8 +97,9 @@ impl Actions {
     }
 
     /// Switch live to a profile in another clock family or layout: hold core 1
-    /// on black, halt the capture, move clk_sys, reset the frame store and
-    /// release core 1. The capture stays halted until the caller applies its
+    /// on black, halt the capture, move the clocks, reset the frame store and
+    /// release core 1. If the HDMI pixel clock changes (to or from MDA) the
+    /// output stops meanwhile, and the monitor has to sync again. The capture stays halted until the caller applies its
     /// params and restarts it. On false a step failed and the caller should
     /// reboot into `idx`.
     pub async fn change_family(&mut self, idx: usize) -> bool {
@@ -107,9 +108,11 @@ impl Actions {
             return false;
         }
         let halted = capture::halt(200).await;
-        let ok = halted && {
+        let p = &profile::PROFILES[idx];
+        let ready = halted && (!clock::moves_usb(p) || hdmi::stop().await);
+        let ok = ready && {
             profile::set_active(idx);
-            clock::set_clocks(profile::active())
+            clock::set_clocks(p)
         };
         if halted {
             // Even if clk_sys failed: core 1 must never index the old
@@ -119,6 +122,9 @@ impl Actions {
             sync::disturb();
         }
         hdmi::release();
+        if ok {
+            hdmi::restart();
+        }
         ok
     }
 

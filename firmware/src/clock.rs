@@ -5,9 +5,9 @@
 //! PLL_USB drives clk_hstx, 5 x the HDMI pixel clock: 126 MHz for every
 //! profile but MDA, which needs 135 MHz.
 //!
-//! PLL_USB can only move while the HDMI output is stopped, so for now that
-//! happens at power-up only, and a live switch to or from MDA reboots. In
-//! the other live switches only PLL_SYS changes. While it relocks, clk_sys
+//! PLL_USB can only move while the HDMI output is stopped: at power-up, or in
+//! a live switch to or from MDA (`hdmi::stop`). In the other live switches
+//! only PLL_SYS changes. While it relocks, clk_sys
 //! runs from PLL_USB, passing through clk_ref (12 MHz) only for the register
 //! writes of each glitchless switch, so core 1 and the HDMI DMA keep feeding
 //! the output and the monitor keeps sync.
@@ -53,6 +53,11 @@ pub fn sys_hz() -> u32 {
 /// Capture must be stopped, and so must the HDMI output if `p` changes PLL_USB.
 pub fn set_clocks(p: &Profile) -> bool {
     set_usb(p) && set_sys(p)
+}
+
+/// Whether `set_clocks(p)` would move PLL_USB, so the HDMI output must stop.
+pub fn moves_usb(p: &Profile) -> bool {
+    USB_HZ.load(Ordering::Relaxed) != usb_hz(p)
 }
 
 /// Move PLL_USB to `p`'s setting, if it isn't there already. False if it

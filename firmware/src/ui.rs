@@ -7,11 +7,10 @@ use crate::capture::{Command, CMD};
 
 /// Get ready to make `idx` active: a live family switch if it needs one,
 /// else nothing. Reboots into `idx` (with `slot`, and the banner if
-/// `announce`) if a reboot is required or the live switch fails.
+/// `announce`) if the live switch fails.
 async fn prepare_switch(a: &mut Actions, menu: &mut Menu, idx: usize, slot: Option<usize>, announce: bool) {
     let from = profile::active_index();
-    let live_ok = !profile::needs_reboot(from, idx)
-        && (!profile::family_change(from, idx) || a.change_family(idx).await);
+    let live_ok = !profile::family_change(from, idx) || a.change_family(idx).await;
     if live_ok {
         return;
     }

@@ -284,11 +284,7 @@ impl Menu {
             Button::Press => match self.cursor {
                 SYSTEM => {
                     if self.sel != self.active {
-                        self.msg = if profile::needs_reboot(self.active, self.sel) {
-                            "Rebooting..."
-                        } else {
-                            "Switching..."
-                        };
+                        self.msg = "Switching...";
                         return Action::SetSystem(self.sel);
                     }
                     self.msg = "Already active";

@@ -12,8 +12,8 @@
 //!   * 16.000 MHz   (C128 VDC)                               -> 176.0 MHz
 //!   * 16.257 MHz   (EGA 350, MDA/Hercules)                  -> 178.8 MHz
 //!
-//! Switching profiles is done live, moving clk_sys if needed (clock.rs). If
-//! that fails, or the HDMI pixel clock changes (to or from MDA), the chip reboots into the new profile: the choice is stored in
+//! Switching profiles is done live, moving the clocks if needed (clock.rs). If
+//! that fails the chip reboots into the new profile: the choice is stored in
 //! the watchdog scratch registers, which survive a watchdog reset, and `main`
 //! reads it before configuring the clocks.
 //!
@@ -449,18 +449,6 @@ pub fn active() -> &'static Profile {
 
 pub fn set_active(i: usize) {
     ACTIVE.store(i.min(PROFILES.len() - 1), Ordering::Relaxed);
-}
-
-/// Switching needs a reboot if clk_hstx or the palette (both fixed when core 1
-/// starts) would change. Only MDA differs from the others in these. A clk_sys
-/// change doesn't need one: see `family_change`.
-pub fn needs_reboot(from: usize, to: usize) -> bool {
-    let (a, b) = (&PROFILES[from], &PROFILES[to]);
-    a.palette != b.palette
-        || a.usb_refdiv != b.usb_refdiv
-        || a.usb_fbdiv != b.usb_fbdiv
-        || a.usb_post_div1 != b.usb_post_div1
-        || a.usb_post_div2 != b.usb_post_div2
 }
 
 /// Whether switching needs a live family switch (`Actions::change_family`):

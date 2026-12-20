@@ -120,6 +120,33 @@ pub async fn hold() -> bool {
 pub fn release() {
     HOLD.store(false, Ordering::SeqCst);
 }
+
+/// Live pixel clock change (to or from MDA): core 0 raises STOP, during a
+/// hold, and waits for STOPPED. Core 1 then stops the DMA and the HSTX and
+/// spins, so core 0 can relock PLL_USB. When STOP drops it starts the output
+/// again in the active profile's mode.
+static STOP: AtomicBool = AtomicBool::new(false);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Stop the HDMI output (up to 100 ms). Call during a hold. False if core 1
+/// didn't respond: reboot.
+pub async fn stop() -> bool {
+    STOP.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    while !STOPPED.load(Ordering::SeqCst) {
+        if Instant::now() - t0 > embassy_time::Duration::from_millis(100) {
+            return false;
+        }
+        embassy_time::Timer::after_millis(1).await;
+    }
+    true
+}
+
+/// Start the output again after `stop` (else nothing). Call `release` first.
+pub fn restart() {
+    STOP.store(false, Ordering::SeqCst);
+}
+
 /// One source frame in capture words, for the active profile.
 pub static PERIOD_WORDS: AtomicI32 = AtomicI32::new(262 * WORDS_PER_LINE as i32);
 
@@ -992,10 +1019,8 @@ fn dma_load(ch: usize, addr: *const u32, count: usize) {
 
 
 
-/// Rebuild the output pipeline from a known state: abort both DMA channels,
-/// reset and reconfigure the HSTX, and restart the ping-pong chain on a blank
-/// line. Called by the output loop at a frame boundary.
-unsafe fn restart_output() -> bool {
+/// Abort both output DMA channels. False if they didn't stop in time.
+unsafe fn abort_dma() -> bool {
     const BOTH: u32 = (1 << CH_PING) | (1 << CH_PONG);
     DBG.store(10, Ordering::Relaxed);
     // Stop both channels the way the SDK's dma_channel_cleanup() does: disable
@@ -1013,10 +1038,27 @@ unsafe fn restart_output() -> bool {
         n -= 1;
     }
 
-    let mut ok = n > 0;
+    let ok = n > 0;
     if !ok {
         ABORT_FAIL.fetch_add(1, Ordering::Relaxed);
     }
+    ok
+}
+
+/// Stop the DMA, hold the HSTX in reset and gate its clock, so that PLL_USB
+/// can be relocked.
+unsafe fn stop_output() {
+    abort_dma();
+    pac::RESETS.reset().modify(|w| w.set_hstx(true));
+    pac::CLOCKS.clk_hstx_ctrl().modify(|w| w.set_enable(false));
+    cortex_m::asm::delay(1000);
+}
+
+/// Rebuild the output pipeline from a known state: abort both DMA channels,
+/// reset and reconfigure the HSTX, and restart the ping-pong chain on a blank
+/// line. Called by the output loop at a frame boundary.
+unsafe fn restart_output() -> bool {
+    let mut ok = abort_dma();
     DBG.store(12, Ordering::Relaxed);
     // Reset the whole HSTX block, which clears the FIFO and the command
     // expander (a word dropped from a full FIFO leaves the expander part-way
@@ -1152,6 +1194,22 @@ fn output_loop(luts: &Luts) -> ! {
             cooldown = RECOVER_COOLDOWN;
             live_hold = LIVE_HOLD_FRAMES;
             lock_count = 0;
+            phase = Phase::Sync(0);
+            ch = CH_PING;
+            pending = None;
+            last_ref_us = Instant::now().as_micros();
+            continue;
+        }
+        if STOP.load(Ordering::SeqCst) {
+            unsafe { stop_output() };
+            STOPPED.store(true, Ordering::SeqCst);
+            while STOP.load(Ordering::SeqCst) {}
+            STOPPED.store(false, Ordering::SeqCst);
+            init_clock_and_reset();
+            m = mode();
+            unsafe { restart_output() };
+            bad_frames = 0;
+            cooldown = RECOVER_COOLDOWN;
             phase = Phase::Sync(0);
             ch = CH_PING;
             pending = None;

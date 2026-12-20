@@ -2,7 +2,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use embassy_rp::gpio::Input;
 use embassy_time::{Duration, Instant, Timer};
 use crate::capture::Params;
-use crate::{hdmi, profile};
+use crate::{dvi, profile};
 
 
 #[cfg(feature = "rev1_1")]
@@ -54,33 +54,17 @@ pub async fn factory_reset<S: RecordStore>(store: &mut S, press: &Input<'_>) -> 
     ok
 }
 
-pub async fn boot_choice<S: RecordStore>(
-    store: &mut S,
-    req: Option<(usize, Option<usize>)>,
-) -> (usize, Option<usize>, Option<Record>) {
-    match req {
-        // A reboot request wins. Always keep its profile, even if the slot is
-        // missing or unreadable, because the clock was already set for it.
-        Some((idx, slot)) => {
-            let rec = match slot {
-                Some(s) => store.load(s).await.ok().flatten(),
-                None => None,
-            };
-            (idx, slot.filter(|_| rec.is_some()), rec)
-        }
-        // Power-up: last used record, else profile 0 with defaults.
-        None => {
-            let (slot, rec) = store.restore_last().await.unwrap_or((None, None));
-            let idx = rec
-                .as_ref()
-                .map(|r| r.profile_id as usize)
-                .filter(|&i| i < profile::PROFILES.len())
-                .unwrap_or(0);
-            (idx, slot, rec)
-        }
-    }
+/// What to start with: the last-used slot and its record, else profile 0 with
+/// defaults. Returns the profile index, the slot and the record.
+pub async fn boot_choice<S: RecordStore>(store: &mut S) -> (usize, Option<usize>, Option<Record>) {
+    let (slot, rec) = store.restore_last().await.unwrap_or((None, None));
+    let idx = rec
+        .as_ref()
+        .map(|r| r.profile_id as usize)
+        .filter(|&i| i < profile::PROFILES.len())
+        .unwrap_or(0);
+    (idx, slot, rec)
 }
-
 
 #[derive(Default, Clone, Copy)]
 pub struct Record {
@@ -105,7 +89,7 @@ impl Record {
         let d = profile::active().params();
         Self {
             profile_id: profile::active_index() as u8,
-            low_latency_en: hdmi::GENLOCK.load(Ordering::Relaxed),
+            low_latency_en: dvi::GENLOCK.load(Ordering::Relaxed),
             h_offset: (params.hdelay as i32 - d.hdelay as i32) as i16,
             v_offset: (params.vskip as i32 - d.vskip as i32) as i16,
             auto_detect: crate::autodetect::ENABLED.load(Ordering::Relaxed),
@@ -307,7 +291,7 @@ mod flash {
     //!   52..252 unused (0xFF)
     //!   252..256 CRC-32 of bytes 0..252 (u32 LE)
     //!
-    //! Writing flash stalls execution from flash, so core 1 (HDMI output) is
+    //! Writing flash stalls execution from flash, so core 1 (DVI output) is
     //! parked in RAM during the write. Reads go through XIP and need no parking.
 
     use core::sync::atomic::Ordering;
@@ -319,7 +303,7 @@ mod flash {
 
     use super::{Record, RecordStore};
     use crate::board::{storage as hw, RECORD_COUNT};
-    use crate::{hdmi, profile};
+    use crate::{dvi, profile};
 
     const FLASH_SIZE: usize = hw::FLASH_SIZE;
     const SECTOR: u32 = hw::SECTOR;
@@ -450,23 +434,23 @@ mod flash {
     /// or if `f` failed.
     fn with_core1_parked(f: impl FnOnce() -> bool) -> bool {
         // Core 1 not started yet (factory reset at boot): nothing to park.
-        if hdmi::STAGE.load(Ordering::SeqCst) == 0 {
+        if !dvi::started() {
             return f();
         }
-        hdmi::FLASH_PAUSE.store(true, Ordering::SeqCst);
+        dvi::FLASH_PAUSE.store(true, Ordering::SeqCst);
         let t0 = Instant::now();
-        while !hdmi::FLASH_PAUSED.load(Ordering::SeqCst) {
+        while !dvi::FLASH_PAUSED.load(Ordering::SeqCst) {
             if t0.elapsed().as_millis() > 100 {
-                hdmi::FLASH_PAUSE.store(false, Ordering::SeqCst);
+                dvi::FLASH_PAUSE.store(false, Ordering::SeqCst);
                 return false;
             }
         }
         let ok = f();
-        hdmi::FLASH_PAUSE.store(false, Ordering::SeqCst);
+        dvi::FLASH_PAUSE.store(false, Ordering::SeqCst);
         // Wait until core 1 has really left the park, so a write straight after
         // this one cannot mistake the old FLASH_PAUSED for a fresh handshake.
         let t1 = Instant::now();
-        while hdmi::FLASH_PAUSED.load(Ordering::SeqCst) && t1.elapsed().as_millis() < 100 {}
+        while dvi::FLASH_PAUSED.load(Ordering::SeqCst) && t1.elapsed().as_millis() < 100 {}
         ok
     }
 

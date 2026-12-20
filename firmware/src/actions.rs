@@ -6,7 +6,7 @@ use static_cell::ConstStaticCell;
 use crate::board::RECORD_COUNT;
 use crate::calibrate::{self, wait_frame, Snapshot, SNAP_WORDS};
 use crate::capture::{self, Command, Params, CMD, FRAMES};
-use crate::{clock, hdmi, profile, save, sync};
+use crate::{clock, dvi, profile, save, sync};
 use crate::save::{Record, RecordStore};
 
 pub struct Actions {
@@ -46,8 +46,8 @@ impl Actions {
     /// Apply a saved record live.
     pub fn load_live(&mut self, r: &Record) {
         profile::set_active(r.profile_id as usize);
-        hdmi::apply_profile();
-        hdmi::GENLOCK.store(r.low_latency_en, Ordering::Relaxed);
+        dvi::apply_profile();
+        dvi::GENLOCK.store(r.low_latency_en, Ordering::Relaxed);
         crate::autodetect::ENABLED.store(r.auto_detect, Ordering::Relaxed);
         self.params = Record::params(r);
     }
@@ -98,18 +98,19 @@ impl Actions {
 
     /// Switch live to a profile in another clock family or layout: hold core 1
     /// on black, halt the capture, move the clocks, reset the frame store and
-    /// release core 1. If the HDMI pixel clock changes (to or from MDA) the
-    /// output stops meanwhile, and the monitor has to sync again. The capture stays halted until the caller applies its
-    /// params and restarts it. On false a step failed and the caller should
-    /// reboot into `idx`.
+    /// release core 1. If the DVI pixel clock changes (to or from MDA) the
+    /// output stops meanwhile, and the monitor has to sync again.
+    ///
+    /// The capture stays halted until the caller applies its params and
+    /// restarts it. On false a step failed and the caller must reset the chip.
     pub async fn change_family(&mut self, idx: usize) -> bool {
-        if !hdmi::hold().await {
-            hdmi::release();
+        if !dvi::hold().await {
+            dvi::release();
             return false;
         }
         let halted = capture::halt(200).await;
         let p = &profile::PROFILES[idx];
-        let ready = halted && (!clock::moves_usb(p) || hdmi::stop().await);
+        let ready = halted && (!clock::moves_usb(p) || dvi::stop().await);
         let ok = ready && {
             profile::set_active(idx);
             clock::set_clocks(p)
@@ -118,12 +119,12 @@ impl Actions {
             // Even if clk_sys failed: core 1 must never index the old
             // layout's buffers with the new one's sizes.
             FRAMES.reset();
-            hdmi::apply_profile();
+            dvi::apply_profile();
             sync::disturb();
         }
-        hdmi::release();
+        dvi::release();
         if ok {
-            hdmi::restart();
+            dvi::restart();
         }
         ok
     }
@@ -132,17 +133,13 @@ impl Actions {
     /// already match it (see `change_family`).
     pub fn switch_live(&mut self, idx: usize) {
         profile::set_active(idx);
-        hdmi::apply_profile();
+        dvi::apply_profile();
         self.params = profile::PROFILES[idx].params();
     }
 
-    pub fn reboot_into(&mut self, idx: usize, slot: Option<usize>) -> ! {
-        profile::reboot_into(&mut self.watchdog, idx, slot)
-    }
-
-    /// `reboot_into` for an auto-detect switch: the next boot announces it.
-    pub fn reboot_announced(&mut self, idx: usize, slot: Option<usize>) -> ! {
-        profile::reboot_with(&mut self.watchdog, idx, slot, true)
+    /// Give up on a failed switch: see `clock::reset_chip`.
+    pub fn reset_chip(&mut self) -> ! {
+        clock::reset_chip(&mut self.watchdog)
     }
 
     pub fn bootsel(&self) {

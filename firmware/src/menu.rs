@@ -21,7 +21,7 @@ use crate::calibrate::Report;
 use crate::capture::{Params, SampleFormat, CLKS_PER_DOT, FRAMES, WIDTH, WORDS_PER_LINE};
 use crate::profile::{self, PROFILES};
 use crate::{autodetect, sync};
-use crate::{hdmi, overlay};
+use crate::{dvi, overlay};
 use crate::board::RECORD_COUNT;
 use crate::save::Record;
 
@@ -201,8 +201,8 @@ impl Menu {
     }
 
     fn toggle_lowlat() {
-        let on = hdmi::GENLOCK.load(Ordering::Relaxed);
-        hdmi::GENLOCK.store(!on, Ordering::Relaxed);
+        let on = dvi::GENLOCK.load(Ordering::Relaxed);
+        dvi::GENLOCK.store(!on, Ordering::Relaxed);
     }
 
     fn toggle_auto() {
@@ -396,7 +396,7 @@ impl Menu {
     }
 
     fn render_main(&self, p: &Params) {
-        let genlock = hdmi::GENLOCK.load(Ordering::Relaxed);
+        let genlock = dvi::GENLOCK.load(Ordering::Relaxed);
         let (h, v) = self.offsets(p);
         for i in 0..VISIBLE {
             let row = FIRST_ROW + i;
@@ -465,7 +465,7 @@ impl Menu {
                 }
             }
             SampleFormat::Ega6 => {
-                // 5 dots per word, 6 bits each from bit 2 (see hdmi.rs's
+                // 5 dots per word, 6 bits each from bit 2 (see dvi.rs's
                 // convert_chunk_ega6).
                 let wpl = prof.layout.words_per_line;
                 for y in 0..prof.layout.lines {
@@ -531,11 +531,11 @@ impl Menu {
             let vh = (sync::FRAME_MHZ.load(Ordering::Relaxed) + 5) / 10;
             write!(rows[2], "Sync {} {}.{:02}k {}.{:02}Hz", lines, hk / 100, hk % 100, vh / 100, vh % 100)
         };
-        let lock = if hdmi::NO_SIGNAL.load(Ordering::Relaxed) != 0 {
+        let lock = if dvi::NO_SIGNAL.load(Ordering::Relaxed) != 0 {
             "NO SIGNAL"
-        } else if hdmi::LOCKED.load(Ordering::Relaxed) != 0 {
+        } else if dvi::LOCKED.load(Ordering::Relaxed) != 0 {
             "LOCKED"
-        } else if !hdmi::GENLOCK.load(Ordering::Relaxed) {
+        } else if !dvi::GENLOCK.load(Ordering::Relaxed) {
             "NO GENLOCK"
         } else {
             "ACQUIRING"
@@ -551,14 +551,14 @@ impl Menu {
         let _ = write!(
             rows[4],
             "Phase{:+6} Adj{:+6}",
-            hdmi::PHASE_ERR.load(Ordering::Relaxed),
-            hdmi::ADJUST.load(Ordering::Relaxed)
+            dvi::PHASE_ERR.load(Ordering::Relaxed),
+            dvi::ADJUST.load(Ordering::Relaxed)
         );
         let _ = write!(
             rows[5],
             "Late {} Underrun {}",
-            hdmi::LATE.load(Ordering::Relaxed),
-            hdmi::UNDERRUN.load(Ordering::Relaxed)
+            dvi::LATE.load(Ordering::Relaxed),
+            dvi::UNDERRUN.load(Ordering::Relaxed)
         );
         // Glitches, and a line count that doesn't fit the profile (the
         // wrong profile for this source).

@@ -1,16 +1,15 @@
-//! Clock setup: the boot configuration, and moving both PLLs to another
-//! profile's settings without a reboot.
+//! All things associated with configuring the boards clocks are here...
 //!
 //! PLL_SYS drives clk_sys (157.5, 176 or 178.8 MHz, 11 x the dot clock).
-//! PLL_USB drives clk_hstx, 5 x the HDMI pixel clock: 126 MHz for every
+//! PLL_USB drives clk_hstx, 5 x the DVI pixel clock: 126 MHz for every
 //! profile but MDA, which needs 135 MHz.
 //!
-//! PLL_USB can only move while the HDMI output is stopped: at power-up, or in
-//! a live switch to or from MDA (`hdmi::stop`). In the other live switches
-//! only PLL_SYS changes. While it relocks, clk_sys
-//! runs from PLL_USB, passing through clk_ref (12 MHz) only for the register
-//! writes of each glitchless switch, so core 1 and the HDMI DMA keep feeding
-//! the output and the monitor keeps sync.
+//! PLL_USB can only move while the DVI output is stopped: at power-up, or in
+//! a live switch to or from MDA (`dvi::stop`). In the other live switches
+//! only PLL_SYS changes. While it relocks, clk_sys runs from PLL_USB, passing
+//! through clk_ref (12 MHz) only for the register writes of each glitchless
+//! switch, so core 1 and the DVI DMA keep feeding the output and the monitor
+//! keeps sync.
 //!
 //! embassy-rp's own record of clk_sys (`clocks::clk_sys_freq`) keeps the boot
 //! value: use `sys_hz` instead.
@@ -19,6 +18,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::clocks::{ClockConfig, PeriClkSrc, PllConfig};
 use embassy_rp::pac;
 use embassy_rp::pac::clocks::vals::{ClkSysCtrlAuxsrc, ClkSysCtrlSrc};
+use embassy_rp::watchdog::Watchdog;
 use embassy_time::{Duration, Instant};
 use crate::board;
 use crate::profile::Profile;
@@ -29,10 +29,10 @@ static SYS_HZ: AtomicU32 = AtomicU32::new(0);
 /// How long a PLL gets to lock (it typically takes well under 1 ms).
 const LOCK_TIMEOUT: Duration = Duration::from_millis(10);
 
-/// PLL_USB (clk_hstx) right now, in Hz.
+/// Current PLL_USB (clk_hstx) in Hz.
 static USB_HZ: AtomicU32 = AtomicU32::new(0);
 
-/// Record the clocks embassy-rp set up at boot from `p` (see `clock_config`).
+/// Record the clocks embassy-rp set up at boot from Profile (see `clock_config`).
 pub fn init(p: &Profile) {
     USB_HZ.store(usb_hz(p), Ordering::Relaxed);
     SYS_HZ.store(embassy_rp::clocks::clk_sys_freq(), Ordering::Relaxed);
@@ -43,25 +43,35 @@ fn usb_hz(p: &Profile) -> u32 {
     board::XOSC / p.usb_refdiv * p.usb_fbdiv / (p.usb_post_div1 * p.usb_post_div2)
 }
 
+/// Current clk_sys in Hz.
 pub fn sys_hz() -> u32 {
     SYS_HZ.load(Ordering::Relaxed)
 }
 
-/// Set both PLLs for `p`. PLL_USB goes first, as set_sys runs clk_sys from
+/// Set both PLLs for Profile. PLL_USB goes first, as set_sys runs clk_sys from
 /// it while PLL_SYS relocks. On false the caller must reset the chip.
 ///
-/// Capture must be stopped, and so must the HDMI output if `p` changes PLL_USB.
+/// Capture must be stopped, and so must the DVI output if `p` changes PLL_USB.
 pub fn set_clocks(p: &Profile) -> bool {
     set_usb(p) && set_sys(p)
 }
 
-/// Whether `set_clocks(p)` would move PLL_USB, so the HDMI output must stop.
+/// Reset the chip, for when a clock or profile change fails. It starts again
+/// as at power-up, with the last-used save slot.
+pub fn reset_chip(wd: &mut Watchdog) -> ! {
+    wd.trigger_reset();
+    loop {
+        cortex_m::asm::wfi();
+    }
+}
+
+/// Whether `set_clocks(p)` would move PLL_USB, so the DVI output must stop.
 pub fn moves_usb(p: &Profile) -> bool {
     USB_HZ.load(Ordering::Relaxed) != usb_hz(p)
 }
 
-/// Move PLL_USB to `p`'s setting, if it isn't there already. False if it
-/// didn't lock. The HDMI output must be stopped and clk_sys on PLL_SYS.
+/// Move PLL_USB to Profiles's setting, if it isn't there already. False if it
+/// didn't lock. The DVI output must be stopped and clk_sys on PLL_SYS.
 fn set_usb(p: &Profile) -> bool {
     let hz = usb_hz(p);
     if USB_HZ.load(Ordering::Relaxed) == hz {
@@ -74,9 +84,9 @@ fn set_usb(p: &Profile) -> bool {
     true
 }
 
-/// Move clk_sys to `p`'s PLL_SYS setting, if it isn't there already. False
-/// if PLL_SYS didn't lock: clk_sys is then left on PLL_USB, which
-/// no profile can capture at, and the caller should reboot into `p`.
+/// Move clk_sys to Profile's PLL_SYS setting, if it isn't there already. False
+/// if PLL_SYS didn't lock: clk_sys is then left on PLL_USB, which no profile
+/// can capture at, and the caller must reset the chip.
 ///
 /// Capture must be stopped (its PIO timing counts clk_sys cycles). Core 1
 /// may keep running: it only slows down for the hop.
@@ -146,8 +156,8 @@ fn pll_relock(pll: pac::pll::Pll, refdiv: u32, fbdiv: u32, div1: u32, div2: u32)
     true
 }
 
-/// The boot clocks for `pr`, from the crystal. `pr` is profile 0 at power-up,
-/// or the one a requested reboot left in watchdog scratch; `set_clocks` moves
+/// The boot clocks for Profile, from the external oscillator. The saved slot can't be read
+/// until these run, so `main` starts with profile 0's and `set_clocks` moves
 /// them after that.
 pub fn clock_config(pr: &Profile) -> ClockConfig {
     let mut c = ClockConfig::crystal(board::XOSC);

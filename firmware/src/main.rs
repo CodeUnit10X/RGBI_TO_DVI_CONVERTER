@@ -3,7 +3,7 @@
 
 mod board;
 mod capture;
-mod hdmi;
+mod dvi;
 mod calibrate;
 mod overlay;
 mod menu;
@@ -69,13 +69,9 @@ static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::n
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    // A live switch that fails reboots. After such a reboot, start the clocks
-    // with the requested profile.
-    let boot_req = profile::take_reboot_request();
-    let boot_auto = profile::take_auto_state();
-    profile::set_active(boot_req.map_or(0, |(i, _)| i));
-
-    let pr = profile::active();
+    // The saved slot can't be read until the clocks run, so start with profile
+    // 0's and move them below.
+    let pr = &profile::PROFILES[0];
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config(pr)));
     clock::init(pr);
 
@@ -84,35 +80,24 @@ async fn main(spawner: Spawner) {
 
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
 
-    // If this was not a reboot request, check for factory reset
-    // when user holds the middle button down for RESET_HOLD
+    // Holding the center button for RESET_HOLD clears every slot, so this
+    // must come before the last one is read.
     let buttons = board::buttons!(p);
-    if boot_req.is_none() {
-        save::factory_reset(&mut store, &buttons[4]).await;
-    }
+    save::factory_reset(&mut store, &buttons[board::BTN_PRESS]).await;
 
-    // After a reboot request use its profile, otherwise the last saved one,
-    // or profile 0 with defaults.
-    let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
+    let (idx, slot, rec) = save::boot_choice(&mut store).await;
     profile::set_active(idx);
+    // With no saved slot, let auto-detect find the machine.
+    autodetect::ENABLED.store(rec.as_ref().map_or(true, |r| r.auto_detect), Ordering::Relaxed);
 
-    // Auto-detect: a reboot carries the running setting (and whether
-    // auto-detect caused it); a power-up takes the record's.
-    let (auto, announce) =
-        boot_auto.unwrap_or((rec.as_ref().is_some_and(|r| r.auto_detect), false));
-    autodetect::ENABLED.store(auto, Ordering::Relaxed);
-    autodetect::ANNOUNCE.store(announce, Ordering::Relaxed);
-
-    // Move the clocks to the profile if they aren't there already. After the
-    // auto-detect state is set, because reboot_into carries it.
     if !clock::set_clocks(profile::active()) {
-        profile::reboot_into(&mut wd, idx, slot);
+        clock::reset_chip(&mut wd);
     }
 
-    hdmi::apply_profile();
+    dvi::apply_profile();
 
     if let Some(s) = &rec {
-        hdmi::GENLOCK.store(s.low_latency_en, Ordering::Relaxed);
+        dvi::GENLOCK.store(s.low_latency_en, Ordering::Relaxed);
     }
 
     spawner.spawn(menu::buttons_task(buttons).unwrap());
@@ -130,7 +115,7 @@ async fn main(spawner: Spawner) {
     let (dma10, dma11) = (p.DMA_CH10, p.DMA_CH11);
     spawn_core1(p.CORE1, CORE1_STACK.take(), move || {
         let _reserved = (dma10, dma11);
-        hdmi::run()
+        dvi::run()
     });
 
     let params = rec.as_ref().map_or(profile::active().params(), Record::params);

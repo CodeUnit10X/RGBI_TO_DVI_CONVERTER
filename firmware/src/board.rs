@@ -1,6 +1,6 @@
-//! Board-specific configuration.
+//! Board-specific configurations.
 //!
-//!   cargo build --release                       Rev 2 PCB (default)
+//!   cargo build --release                       Rev 1.1 PCB (default)
 //!   cargo build --release --no-default-features --features rev1
 //!                                               Rev 1 PCB
 //!   cargo build --release --no-default-features --features kit
@@ -8,9 +8,9 @@
 //!                                               Adafruit Feather RP2350 with HSTX port
 //!
 //! What each board has:
-//!   rev1: 6 capture pins (no EGA), settings in flash
+//!   rev1:   6 capture pins (no EGA), settings in flash
 //!   rev1.1: 8 capture pins (EGA), settings in the I2C EEPROM
-//!   kit:  8 capture pins (EGA), settings in the Feather's flash
+//!   kit:    8 capture pins (EGA), settings in the Feather's flash
 //!
 
 const _: () = assert!(
@@ -20,6 +20,14 @@ const _: () = assert!(
         == 1,
     "enable exactly one board feature: rev1, rev1_1 or kit (rev1 and kit need --no-default-features)"
 );
+
+/// these must match the ordering below in the buttons array
+pub const BTN_UP: usize = 0;
+pub const BTN_DOWN: usize = 1;
+pub const BTN_LEFT: usize = 2;
+pub const BTN_RIGHT: usize = 3;
+pub const BTN_PRESS: usize = 4;
+
 
 /// The 5-way switch inputs in the order menu.rs expects: up, down, left, right,
 /// press. Usage: `board::buttons!(p)`.
@@ -63,7 +71,7 @@ pub const SYNC_OFF: usize = 6;  // HSYNC at PIN_BASE+6, VSYNC at +7
 #[cfg(not(any(feature = "rev1_1", feature = "kit")))]
 pub const SYNC_OFF: usize = 4;
 
-///The external crystal on the board
+/// The external crystal, in Hz.
 pub const XOSC: u32 = 12_000_000;
 
 /// Board revision, shown on the menu's Info page.
@@ -132,9 +140,9 @@ cfg_if::cfg_if! {
             pub mod storage {
                 /// 7-bit I2C address of the EEPROM.
                 pub const I2C_ADDR: u8 = 0x50;
-                /// Bus speed derived from clk_sys, the divider is only
-                /// set once but clk_sys changes based on mode.  This
-                /// gives us wiggle room to not exceed 400khz
+                /// Bus speed at the boot clk_sys (157.5 MHz). The divider is
+                /// set once and the bus follows clk_sys, so this leaves room
+                /// to stay under 400 kHz at 178.8 MHz.
                 pub const I2C_HZ: u32 = 350_000;
                 /// Size in bytes: Microchip 24LC08BT (1 KB).
                 pub const EEPROM_BYTES: u16 = 1024;

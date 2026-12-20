@@ -1,59 +1,51 @@
-//! Auto-detect: switch profile when the source's timing stops fitting the
-//! active one, e.g. an EGA card going from a 200-line mode to 350-line when
-//! a game starts.
+//! Autodetect is on by default and is useful when first connecting to
+//! a system, or as often was the case in these old games; a switch in
+//! modes mid game.  For example Space Quest 1 would switch to 40 col
+//! text mode whenever you looked at the inventory.
+//! Autodetect was designed with minimizing DVI resyncs so it was seemless
+//! as possible.  That say on some mode changes the monitor will lose sync
+//! briefly as a new clock is set.
+//! It will switch the profile if the source's timing not longer matches the
+//! active profile.  For example on my EGA card it defaults to EGA Hi-Res
+//! then when i run a game like Space Quest it shifts to EGA (200 lines).
+//! The sync module is always performing a live measure of the sources timing
+//! and uses this information to determine the profile.
+//! It is limited though as it uses stable lines per frame and line rate, and
+//! cannot distinguish between some profiles, i.e. Tandy video 1/2, IBM CGA
+//! and EGA (200), as these modes all share line count and h sync rate.
+//! We can detect Tandy video 1 versus Tandy video 2 as I've observed that
+//! Tandy video 1 starts vsync before hsync and the latter (as well as EGA)
+//! start them both together.
+//! We can determine EGA by watching for secondary colors being driven.
+//! This is not totally fool proof as it depends on the content being displayed,
+//! but we make our best attempt.
 //!
-//! It uses sync.rs's live measurement (stable lines per frame and line rate),
-//! so it never interrupts capture. Timing can't separate profiles that share
-//! it (Tandy Video I and II, IBM CGA and an EGA card in 200-line modes all run
-//! 262 lines at 15.70 kHz), so while the active profile fits, nothing changes,
-//! with one exception.
-//!
-//! The exception is a Tandy profile that other signs contradict. Video I
-//! starts VSYNC before HSYNC; Video II and an EGA card start them together
-//! (sync.rs's `Phase`). Of those two, only EGA drives its secondary colors
-//! (`sync::secondary`), but not in every picture, so it may look like Video II
-//! until a bright color shows. An EGA profile is never left because of this.
-//!
-//! These signs only correct a profile nobody picked: one the
-//! user chose in System, or loaded or saved as a slot, stays until the timing
-//! stops fitting, the signal goes away for `LOST` (maybe another machine), or
-//! auto-detect is turned on again.
-//!
-//! When the source hasn't fit for `HOLD` (`HOLD_SLOW` if the line rate isn't
-//! known or only the signs object), `pick` chooses a profile that does, with
-//! its default settings. The hold is on top of the 8 frames sync.rs needs to
-//! call a line count stable, so brief mode-set glitches don't trigger a switch.
-//! A source that nothing fits is left alone. The target always fits what was
-//! measured, so the switch can't loop.
-//!
-//! Save slots are never loaded or changed here: that is the user's choice,
-//! from the menu.
+//! Some built in graphics cards do weird things like the Tandys drive
+//! G` and older Tandy's drop 12 V on pin 7.  Which can damage the converter
+//! boards input chip.
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use embassy_time::{Duration, Instant};
 use crate::profile::{Card, Profile, PROFILES};
 use crate::sync::{self, Phase};
 
-/// The menu's "Auto detect" setting.
+/// The menu's "Auto detect" setting. At power-up it comes from the last-used
+/// slot, or is on if there is none (main.rs).
 pub static ENABLED: AtomicBool = AtomicBool::new(false);
-/// Set at boot when auto-detect rebooted into this profile, so the UI can
-/// say so.
-pub static ANNOUNCE: AtomicBool = AtomicBool::new(false);
 
-/// How long the source must keep not fitting before switching. Longer than two
-/// `LINE_HZ_FAST` windows take to disagree with the active profile by chance.
+/// The time the source timing must mismatch the current profile before we do
+/// a switch.
+/// Must exceed 2 * `LINE_HZ_FAST` windows take to disagree with the active profile by chance.
 const HOLD: Duration = Duration::from_millis(400);
 const HOLD_SLOW: Duration = Duration::from_millis(1000);
 /// How long the signal must be gone before the user's choice of profile no
 /// longer counts. Longer than a mode change takes.
 const LOST: Duration = Duration::from_millis(2000);
 
-/// Whether `p` fits a source with `lines` per frame at `line_hz`. Lines match
-/// within 1, since some profile counts are nominal (EGA 350's 366 could really
-/// be 367). The line rate matches within 0.5%, which separates EGA's 21.85 kHz
-/// from its 40-column text at 21.62 kHz (1.1% lower); a rate of 0 (not yet measured) matches on lines alone.
-/// Where two profiles fit (263 lines is within 1 of Tandy's 262 and the C128's
-/// 264), `pick` prefers the exact count.
+/// Whether the Profile fits a source's timing.  The line rate must match within 0.5%, this
+/// differentiates between EGA's 21.85 kHz and EGA 40 col text at 21.62 kHz.
+/// If two profiles fit the sources timing information, it prefers the exact match in
+/// line rate.
 pub fn fits(p: &Profile, lines: u32, line_hz: u32) -> bool {
     let rate_ok = line_hz == 0 || {
         let want = p.hsync_hz as u32;
@@ -77,7 +69,7 @@ impl Signs {
         Self { phase, ega: phase == Some(Phase::Together) && sync::secondary() }
     }
 
-    /// Whether these say the source isn't `p`'s hardware. Never true when
+    /// Whether these say the source isn't the Profile's hardware. Never true when
     /// either side is unknown, or for a profile with no `sync_phase`.
     fn rule_out(&self, p: &Profile) -> bool {
         match (p.sync_phase, self.phase) {
@@ -109,7 +101,7 @@ impl Detector {
     }
 
     /// The user picked the active profile.
-    pub fn choose(&mut self) {
+    pub fn chosen(&mut self) {
         self.chosen = true;
     }
 

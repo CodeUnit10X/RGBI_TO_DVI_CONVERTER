@@ -1,36 +1,31 @@
-//! Capture of the digital (TTL) RGBI video output of vintage computers: Tandy
-//! Graphics I and II, CGA, PCjr, C128 80-column and, on boards with the extra
-//! color inputs, EGA.
+//! Capture the digital (TTL) RGBI video output of vintage computers: Tandy
+//! Graphics I and II, CGA, PCjr, C128 80-column, MDA, EGA.
 //!
 //! # CGA / Tandy Graphics video timing
 //!
-//! The reference timing, set by the 6845 CRT controller. Other sources are
-//! described in profile.rs.
-//!
-//! Source key:
-//!   [D] derived from the 14.31818 MHz master clock (standard)
-//!   [P] programmed into the 6845 CRTC (BIOS defaults; software may change)
+//! The reference timing, set by the 6845 CRT controller and capture on actual
+//! hardware.
 //!
 //! ## Clocks
 //!
-//! | Item                 | 640-wide modes | 320-wide modes | Src |
-//! |----------------------|----------------|----------------|-----|
-//! | Pixel clock          | 14.31818 MHz   | 7.15909 MHz    | D   |
-//! | Pixel period         | 69.84 ns       | 139.68 ns      | D   |
+//! | Item                 | 640-wide modes | 320-wide modes |
+//! |----------------------|----------------|----------------|
+//! | Pixel clock          | 14.31818 MHz   | 7.15909 MHz    |
+//! | Pixel period         | 69.84 ns       | 139.68 ns      |
 //!
 //! ## Horizontal (per line)
 //!
-//! | Item                 | 640-wide       | 320-wide       | Src |
-//! |----------------------|----------------|----------------|-----|
-//! | Total pixels         | 912            | 456            | D   |
-//! | Line period          | 63.695 us      | 63.695 us      | D   |
-//! | Hsync frequency      | 15.6998 kHz    | 15.6998 kHz    | D   |
-//! | Active pixels        | 640            | 320            | P   |
-//! | Active time          | 44.69 us       | 44.69 us       | D   |
-//! | Blanking (total)     | 272 px         | 136 px         | D   |
-//! | Blanking time        | 19.0 us        | 19.0 us        | D   |
-//! | Hsync start (px)     | 720 (R2=90)    | varies by mode | P   |
-//! | Hsync width          | 80 px (R3=10)  | varies by mode | P   |
+//! | Item                 | 640-wide       | 320-wide       |
+//! |----------------------|----------------|----------------|
+//! | Total pixels         | 912            | 456            |
+//! | Line period          | 63.695 us      | 63.695 us      |
+//! | Hsync frequency      | 15.6998 kHz    | 15.6998 kHz    |
+//! | Active pixels        | 640            | 320            |
+//! | Active time          | 44.69 us       | 44.69 us       |
+//! | Blanking (total)     | 272 px         | 136 px         |
+//! | Blanking time        | 19.0 us        | 19.0 us        |
+//! | Hsync start (px)     | 720 (R2=90)    | varies by mode |
+//! | Hsync width          | 80 px (R3=10)  | varies by mode |
 //!
 //! 80-column text registers: R0=113 (114 chars), R1=80, R2=90, R3=10,
 //! 8 dots per character clock (558.7 ns).
@@ -52,29 +47,9 @@
 //!
 //! 262 lines = 32 character rows x 8 scanlines + 6 adjust lines.
 //!
-//! ## Notes
-//!
-//! - 912 = 228 x 4 subcarrier cycles: the dot clock is 4x the NTSC
-//!   color subcarrier (3.579545 MHz), so line timing is NTSC-like.
-//! - Porch and sync positions are software-programmable, so the capture locks
-//!   to the HSYNC edge with an adjustable offset to the first active pixel
-//!   (`Params::hdelay`).
-//!
-//! # Sampling
-//!
-//! clk_sys is exactly 11 x the source's dot clock (157.5 MHz for CGA, see
-//! profile.rs) and both PIO state machines run at clkdiv 1, so each sample
-//! lands on an exact multiple of the dot period and the phase is adjustable in
-//! 1/11 pixel steps. Everything is sampled at the full dot rate; 320- and
-//! 160-wide modes simply repeat pixels.
-//!
-//! RGBI frames are 640 x 240 at 4 bits per pixel: 200 active lines plus 20
-//! border lines above and below, so line doubling gives exactly 640 x 480. EGA
-//! 350-line frames are 640 x 350 at 6 bits per pixel, MDA frames 720 x 350 at 2.
-//! The frame buffers are shared by the capture task, the HDMI output (core 1) and calibration.
-//!
-//! The pins are listed in board.rs. The inputs need 5 V to 3.3 V conversion (a
-//! 74LVC245 or similar).
+//! clk_sys is configured so we land directly on a multiple dot clock, so 11 x times
+//! source's dot clock, with PIO's clkdiv 1.
+//! That gives 157.5 Mhz for CGA and tandy modes.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -89,7 +64,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 
-/// First capture pin; the color inputs start here, followed by the syncs.
+/// Define the capture pins, they must be contiguous
 pub const PIN_BASE: usize = crate::board::PIN_BASE;
 pub const PIN_HSYNC: usize = PIN_BASE + crate::board::SYNC_OFF;
 pub const PIN_VSYNC: usize = PIN_BASE + crate::board::SYNC_OFF + 1;
@@ -127,9 +102,9 @@ pub struct Layout {
     /// With `hold_ok`: 1 capturing + 1 newest complete + 1 per consumer.
     pub bufs: usize,
     /// Whether consumers may hold a complete frame while reading it. EGA
-    /// 350-line only has room for 2 buffers, so it can't: the HDMI side
+    /// 350-line only has room for 2 buffers, so it can't: the DVI side
     /// genlocks its output to the capture and reads the newest complete buffer
-    /// (`FrameStore::newest`) while the capture fills the other. See hdmi.rs's
+    /// (`FrameStore::newest`) while the capture fills the other. See dvi.rs's
     /// EGA_TUNING.
     pub hold_ok: bool,
     pub format: SampleFormat,
@@ -180,7 +155,7 @@ pub enum Command {
     Start(Params),
     Redetect(Params),
     /// Stop capturing and go idle until the next Start (a live profile
-    /// family switch: see `halt`).
+    /// switch: see `halt`).
     Halt,
 }
 
@@ -220,15 +195,15 @@ pub fn to_cga(n: u8) -> u8 {
 }
 
 // ---------------------------------------------------------------------------
-// Frame store: 1 producer (capture), 2 consumers (HDMI output, calibration)
+// Frame store: 1 producer (capture), 2 consumers (DVI output, calibration)
 // ---------------------------------------------------------------------------
 
 /// Consumer slots for `FrameStore::acquire`.
-pub const CONSUMER_HDMI: usize = 0;
+pub const CONSUMER_DVI: usize = 0;
 pub const CONSUMER_CALIBRATE: usize = 1;
 const CONSUMERS: usize = 2;
 
-/// DMA channel used by the capture (DMA_CH0 in main.rs). The HDMI side reads
+/// DMA channel used by the capture (DMA_CH0 in main.rs). The DVI side reads
 /// its write address to measure the capture's progress for genlock.
 pub const CAPTURE_DMA_CH: usize = 0;
 const NONE: u8 = 0xFF;
@@ -285,7 +260,7 @@ impl FrameStore {
 
     /// Forget every buffer, for a layout change (the buffer count and size
     /// change with it). Only while the capture is halted and no consumer
-    /// reads: core 1 held (hdmi::hold), calibration not running.
+    /// reads: core 1 held (dvi::hold), calibration not running.
     pub fn reset(&self) {
         self.locked(|s| {
             s.cap = 0;
@@ -363,10 +338,7 @@ impl FrameStore {
         }
     }
 
-    /// Newest complete frame's buffer index and number, *without* holding it,
-    /// for a consumer that keeps its reads safe by staying in phase with the
-    /// capture (HDMI on EGA6, see hdmi.rs's EGA_TUNING). With only 2 buffers,
-    /// holding one would force the capture onto the frame being shown.
+    /// Newest complete frame's buffer index and number, without holding it.
     pub fn newest(&self) -> Option<(usize, u32)> {
         let (r, n) = self.locked(|s| (s.ready, s.frames));
         if r == NONE { None } else { Some((r as usize, n)) }
@@ -418,20 +390,13 @@ impl<const N: usize> Capture<N> {
             configure_pad(n);
         }
 
-        // Startup: hdelay is pulled once and parked in ISR (used only as storage).
-        // Each frame: pull a config word ([15:0] = skip - 1, [31:16] = lines - 1),
-        // wait for a VSYNC rising edge, skip `vskip` HSYNC edges, then for each of
-        // the frame's lines: wait for an HSYNC rising edge, delay hdelay clocks, and
-        // raise IRQ 4 to start the sampler. There is no handshake with the sampler:
-        // it finishes a line (640 x 11 clocks) well before the next HSYNC, so the
-        // HSYNC wait alone paces it. After the last line, wrap and pull the next
-        // frame's config (the capture task keeps one spare word queued).
-        //
-        // The 31-clock delay (0.2 us) after the VSYNC edge is for sources that
-        // start HSYNC with it (EGA, Tandy 1000 RL): a few ns either way would
-        // otherwise decide whether that HSYNC edge is counted, moving the
-        // picture by a line. After the delay HSYNC is already high, so it never
-        // is. Sources with VSYNC clearly first (Tandy SX, TX) aren't affected.
+        //The main timing program, we pass information to the PIO block by pushing
+        //words onto the FIFO.
+        //hdelay is one time at startup, and for each frame we grab the frame config
+        //which is [15:0] = skip - 1, [31:16] = lines - 1
+        //then wait for vsync rising edge, skip 'skip' Hsync edges, then for
+        //each frames line wait on hsync rising edge, delay hdelay clocks, and
+        //raise int 4 to signal the pixel sampler.  Repeat forever and ever.
         let timing_prg = pio_asm!(
             "    pull block",           // one-time: OSR = hdelay
             "    mov isr, osr",         // park it in ISR (never shifted)
@@ -456,9 +421,9 @@ impl<const N: usize> Capture<N> {
             ".wrap",
         );
 
-        // Sampler: one line per IRQ 4, 11 clocks per pixel, autopush every
-        // 8 pixels (shift right: pixel 0 in bits [3:0], nibble = I,B,G,R).
-        // Startup (runs once): pixel count - 1 parked in OSR.
+        // Pixel sampler for 4 bit, process a  line per IRQ 4, 11 clocks per pixel, autopush every
+        // 8 pixels (shift right: pixel 0 in bits [3:0], nibble = I,B,G,R).  Startup (runs once):
+        // pixel count - 1 parked in OSR.
         let sample_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",
@@ -470,10 +435,10 @@ impl<const N: usize> Capture<N> {
             ".wrap",
         );
 
-        // EGA 6-bit sampler: same timing, but 6 bits/pixel and autopush every
-        // 30 bits (5 pixels). Pixels fill bits [31:2] of each word; bits [1:0]
-        // are left over from the previous word. Needs 6 contiguous color pins
-        // before the sync pins (rev1.1 and kit; see board::SYNC_OFF).
+        // Pixel sampler for 6 bit. Identical timing to the 4 bit sampler, but 6 bits/pixel
+        // and autopush every 30 bits (5 pixels). Pixels fill bits [31:2] of each word; bits [1:0]
+        // are left over from the previous word. Needs 6 contiguous color pins before the sync pins
+        // (rev1.1 and kit; see board::SYNC_OFF).
         let sample_ega6_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",

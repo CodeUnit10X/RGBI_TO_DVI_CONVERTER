@@ -1,39 +1,25 @@
-//! DVI/HDMI output via the RP2350 HSTX block, genlocked to the capture.
+//! DVI output via the RP2350 HSTX block, genlocked to the capture.
 //!
 //! 640 x 480, 801 x 525 total, with a 25.2 MHz pixel clock and 59.925 Hz frame
-//! rate. HDMI/DVI receivers reject pixel clocks of about 20 MHz and below (see
+//! rate. DVI receivers reject pixel clocks of about 20 MHz and below (see
 //! profile.rs's EGA 350 entry), so every profile uses this one except MDA,
 //! which needs 720 dots: 720 x 480, 858 x 525 total, 27 MHz, 59.94 Hz. EGA
 //! 40-column text has a third frame, 802 x 532 (`VideoMode`).
 //!
 //! RGBI4 profiles show each of their 240 captured lines twice. EGA 350 shows
-//! its 350 lines once each, letterboxed, and differs in how it is genlocked
-//! (see EGA_TUNING). MDA is letterboxed the same way but never genlocked: its 50
-//! Hz is out of reach, so it always shows complete frames. What follows
-//! describes RGBI4.
+//! its 350 lines once each, letterboxed.  MDA is letterboxed the same way but
+//! never genlocked: its 50 Hz is out of reach, so it always shows complete frames.
+//! What follows describes RGBI4.
 //!
 //! Genlock: once per output frame, just before the active picture, core 1
 //! reads how far the capture DMA has written into the frame it's filling.
-//! That is the phase of the source relative to the HDMI output. The pixel
-//! clock never changes; instead:
-//!   * fine: the 33 back-porch lines vary by +/-4 pixels each (PI control,
-//!     +/-132 px per frame), which absorbs the 59.925 vs 59.923 Hz difference
-//!     and crystal tolerances;
-//!   * coarse (error > 2 rows): the back porch grows or shrinks by up to 1
-//!     whole line per frame to pull the phase in quickly.
-//! Once locked, rows are read straight from the frame being captured, about
-//! 2.5 rows (~160 us) behind the capture. Unlocked, the last complete frame
-//! is shown.
-//!
-//! Runs on core 1 as a polling loop: DMA channels 10/11 ping-pong items into
-//! the HSTX FIFO. Every item lasts at least one output line.
-//!
+//! 
 //! The output is on GP12..GP19; board.rs gives each board's lane order and
 //! polarity.
 
 use core::cell::UnsafeCell;
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
 use embassy_rp::pac;
 use embassy_rp::pac::DMA;
@@ -41,14 +27,41 @@ use embassy_rp::pac::dma::regs::{ChTransCount, ChanAbort, CtrlTrig};
 use embassy_time::Instant;
 
 use crate::capture::{
-    to_cga, CAPTURE_DMA_CH, CONSUMER_HDMI, FRAMES, LINES, WIDTH, WORDS_PER_LINE,
+    to_cga, CAPTURE_DMA_CH, CONSUMER_DVI, FRAMES, LINES, WIDTH, WORDS_PER_LINE,
 };
 use crate::overlay::{self, OV_WORDS, OV_X_WORD, OV_Y};
 use crate::profile::{self, OutputFrame, Palette};
 
-/// 0 = not started, 1 = entered run(), 2 = clock and reset done,
-/// 3 = HSTX configured, 4 = pins set, 5 = DMA started (running).
-pub static STAGE: AtomicU32 = AtomicU32::new(0);
+/// How far core 1's start-up (`run`) got; for debugging a board with no
+/// picture.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    NotStarted = 0,
+    /// Entered `run`.
+    Entered,
+    /// clk_hstx running, HSTX out of reset.
+    ClockReset,
+    /// HSTX configured.
+    HstxReady,
+    /// Output pins set.
+    PinsSet,
+    /// DMA started: the output is running.
+    Running,
+}
+
+static STAGE: AtomicU8 = AtomicU8::new(Stage::NotStarted as u8);
+
+fn set_stage(s: Stage) {
+    STAGE.store(s as u8, Ordering::SeqCst);
+}
+
+/// Whether core 1 has started (the flash store only pauses it once it has).
+#[cfg_attr(feature = "rev1_1", allow(dead_code))] // rev1.1 saves to the EEPROM
+pub fn started() -> bool {
+    STAGE.load(Ordering::SeqCst) != Stage::NotStarted as u8
+}
+
 /// Output frames sent (~60 per second).
 pub static OUT_FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Reloads that came too late. Should stay at 0.
@@ -96,8 +109,8 @@ pub static FLASH_PAUSED: AtomicBool = AtomicBool::new(false);
 /// timing and leaves the frame store and the capture DMA alone, so core 0
 /// can change clk_sys, the profile and the frame store's layout. When HOLD
 /// drops, core 1 takes up the active profile's layout (LUTs and genlock
-/// tuning) at its next frame start. Unlike FLASH_PAUSE it never stops
-/// feeding the HSTX, so the monitor keeps sync.
+/// tuning) at its next frame start. Unlike FLASH_PAUSE and STOP it never
+/// stops feeding the HSTX, so the monitor keeps sync.
 static HOLD: AtomicBool = AtomicBool::new(false);
 static HELD: AtomicBool = AtomicBool::new(false);
 
@@ -128,8 +141,8 @@ pub fn release() {
 static STOP: AtomicBool = AtomicBool::new(false);
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
-/// Stop the HDMI output (up to 100 ms). Call during a hold. False if core 1
-/// didn't respond: reboot.
+/// Stop the DVI output (up to 100 ms). Call during a hold. False if core 1
+/// didn't respond: the caller must reset the chip.
 pub async fn stop() -> bool {
     STOP.store(true, Ordering::SeqCst);
     let t0 = Instant::now();
@@ -142,7 +155,9 @@ pub async fn stop() -> bool {
     true
 }
 
-/// Start the output again after `stop` (else nothing). Call `release` first.
+/// Start the output again after `stop` (else nothing). Call `release` first:
+/// the first frame then takes up the new mode's line buffers before any active
+/// line is sent.
 pub fn restart() {
     STOP.store(false, Ordering::SeqCst);
 }
@@ -929,7 +944,7 @@ impl Pending {
 
 fn init_clock_and_reset() {
     use pac::clocks::vals::ClkHstxCtrlAuxsrc;
-    // clk_hstx = PLL_USB (5 x the pixel clock, set in main.rs), divider 1.
+    // clk_hstx = PLL_USB (5 x the pixel clock, see clock.rs), divider 1.
     pac::CLOCKS.clk_hstx_ctrl().modify(|w| w.set_enable(false));
     cortex_m::asm::delay(1000);
     pac::CLOCKS.clk_hstx_div().write(|w| w.set_int(1));
@@ -1091,13 +1106,13 @@ unsafe fn restart_output() -> bool {
 // ---- Main loop (core 1) -------------------------------------------------------
 
 pub fn run() -> ! {
-    STAGE.store(1, Ordering::Relaxed);
+    set_stage(Stage::Entered);
     init_clock_and_reset();
-    STAGE.store(2, Ordering::Relaxed);
+    set_stage(Stage::ClockReset);
     unsafe { init_hstx() };
-    STAGE.store(3, Ordering::Relaxed);
+    set_stage(Stage::HstxReady);
     init_pins();
-    STAGE.store(4, Ordering::Relaxed);
+    set_stage(Stage::PinsSet);
     let luts = Luts { rgbi4: build_lut(profile::active().palette), mono: build_mono_lut() };
     // Every format's LUTs up front, so a live switch to EGA 350 only has
     // to pick them (building lut2 takes far longer than an output line).
@@ -1121,7 +1136,7 @@ pub fn run() -> ! {
     let ctrl = DMA.ch(CH_PING).al1_ctrl().read();
     DMA.ch(CH_PING).ctrl_trig().write_value(CtrlTrig(ctrl));
 
-    STAGE.store(5, Ordering::Relaxed);
+    set_stage(Stage::Running);
 
     output_loop(&luts)
 }
@@ -1147,7 +1162,7 @@ fn fine_step(total: i32, n: u32, i: u32) -> i32 {
 
 /// The real-time part. Placed in RAM so it never waits on the flash cache.
 #[inline(never)]
-#[link_section = ".data.hdmi_loop"]
+#[link_section = ".data.dvi_loop"]
 fn output_loop(luts: &Luts) -> ! {
     let mut m = mode();
     let mut lut = pixel_lut(profile::active().layout.format, luts);
@@ -1200,6 +1215,8 @@ fn output_loop(luts: &Luts) -> ! {
             last_ref_us = Instant::now().as_micros();
             continue;
         }
+        // Live pixel clock change (see STOP): stop the output, wait for core 0
+        // to move PLL_USB, then start it in the new mode.
         if STOP.load(Ordering::SeqCst) {
             unsafe { stop_output() };
             STOPPED.store(true, Ordering::SeqCst);
@@ -1424,7 +1441,7 @@ fn output_loop(luts: &Luts) -> ! {
                 // `acquire`, which would starve the capture of buffers (see
                 // Layout::hold_ok); it uses `newest` instead.
                 let signal = if hold_ok {
-                    match FRAMES.acquire(CONSUMER_HDMI) {
+                    match FRAMES.acquire(CONSUMER_DVI) {
                         Some((f, n)) if n != last_no => {
                             last_no = n;
                             stale = 0;

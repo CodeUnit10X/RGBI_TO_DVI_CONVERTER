@@ -1,7 +1,7 @@
 # rgbi_to_dvi
 
 Firmware for the tandy2hdmi board (RP2350): converts TTL RGBI video
-(Tandy 1000, CGA/PCjr, C128 80-column) and EGA to a 640x480 DVI/HDMI
+(Tandy 1000, CGA/PCjr, C128 80-column) and EGA to a 640x480 DVI
 signal. Every source pixel is captured and shown; 200-line modes are line
 doubled, EGA 350-line is shown 1:1, letterboxed.
 
@@ -14,24 +14,26 @@ doubled, EGA 350-line is shown 1:1, letterboxed.
 | IBM CGA | IBM CGA, Plantronics ColorPlus | 157.5 MHz |
 | EGA 200 | EGA card in 200-line modes | 157.5 MHz |
 | C128 80COL | Commodore 128 VDC | 176 MHz |
-| EGA 350 | EGA card in 350-line modes, 64 colors (rev2 and kit) | 178.8 MHz |
-| EGA 350 40C | EGA 40-column text, such as Sierra's text screens (rev2 and kit) | 178.8 MHz |
-| MDA/HERC | MDA, Hercules, or an EGA card set up for a mono monitor (rev2 and kit) | 178.8 MHz |
+| EGA 350 | EGA card in 350-line modes, 64 colors (rev1.1 and kit) | 178.8 MHz |
+| EGA 350 40C | EGA 40-column text, such as Sierra's text screens (rev1.1 and kit) | 178.8 MHz |
+| MDA/HERC | MDA, Hercules, or an EGA card set up for a mono monitor (rev1.1 and kit) | 178.8 MHz |
 
-Switching profiles doesn't reboot, because only clk_sys changes
-(src/clock.rs). The exception is MDA/HERC: its 720 dots need a 720x480 output
-with another HDMI clock, so switching to or from it takes a quick reboot. With Auto detect on, the
-board picks the profile from the measured line count and line rate.
+Switching profiles doesn't reboot (src/clock.rs), and the monitor normally
+keeps its signal. The exception is MDA/HERC: its 720 dots need a 720x480 output
+with another DVI clock, so the monitor syncs again when switching to or from
+it. With Auto detect on, the board picks the profile from the measured line
+count and line rate. It is on until you save a slot; after that the last-used
+slot's setting applies at power-up.
 
 ## Building and flashing
 
 ```
-cargo build --release                                      # rev2 board (default)
+cargo build --release                                      # rev1.1 board (default)
 cargo build --release --no-default-features --features rev1   # rev1 board
 cargo run --release                                        # flash with picotool (BOOTSEL)
 ```
 
-After a rev1 build, build rev2 again last if rev2 is the image you ship.
+After a rev1 build, build rev1.1 again last if rev1.1 is the image you ship.
 
 The version shown on the Info page comes from `git describe` against `v*`
 tags: `v2.0.0` on the tag, `v2.0.0+3` three commits past it, `*` for
@@ -45,7 +47,7 @@ header pins 1 to 9 in that order.
 
 > **WARNING: Tandy 1000, 1000A and 1000HD owners: clip pin 7 before
 > connecting.** These three models put +12 V on pin 7 of the RGBI connector,
-> which will damage the converter (rev2 and kit). With the cable unplugged, cut pin 7
+> which will damage the converter (rev1.1 and kit). With the cable unplugged, cut pin 7
 > off the DE-9 plug that goes into the computer, flush with the plastic. Or cut
 > wire 4 of the ribbon, counting from the pin 1 edge (usually the red stripe).
 > Then check with a meter that DE-9 pin 7 no longer connects to header pin 4.

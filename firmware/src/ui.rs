@@ -2,29 +2,26 @@ use core::sync::atomic::Ordering;
 use embassy_time::{Duration, Instant, Timer, WithTimeout};
 use crate::actions::Actions;
 use crate::menu::{self, Menu};
-use crate::{autodetect, hdmi, profile};
+use crate::{autodetect, dvi, profile};
 use crate::capture::{Command, CMD};
 
 /// Get ready to make `idx` active: a live family switch if it needs one,
-/// else nothing. Reboots into `idx` (with `slot`, and the banner if
-/// `announce`) if the live switch fails.
-async fn prepare_switch(a: &mut Actions, menu: &mut Menu, idx: usize, slot: Option<usize>, announce: bool) {
+/// else nothing. Resets the chip if the live switch fails.
+async fn prepare_switch(a: &mut Actions, menu: &mut Menu, idx: usize) {
     let from = profile::active_index();
-    let live_ok = !profile::family_change(from, idx) || a.change_family(idx).await;
-    if live_ok {
+    if !profile::family_change(from, idx) || a.change_family(idx).await {
         return;
     }
-    if announce {
-        a.reboot_announced(idx, slot);
+    if menu.open {
+        menu.say("Rebooting...");
+        menu.render(&a.params);
+        Timer::after_millis(400).await;
     }
-    menu.say("Rebooting...");
-    menu.render(&a.params);
-    Timer::after_millis(400).await;
-    a.reboot_into(idx, slot);
+    a.reset_chip();
 }
 
 async fn switch_system(a: &mut Actions, menu: &mut Menu, idx: usize) {
-    prepare_switch(a, menu, idx, None, false).await;
+    prepare_switch(a, menu, idx).await;
     a.switch_live(idx);
     menu.set_system(idx, a.params);
     a.redetect().await; // another profile may mean other sync polarity
@@ -37,9 +34,8 @@ async fn load_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
     };
     let idx = rec.profile_id as usize;
     a.remember_slot(i).await;
-    // A reboot carries auto-detect's setting: take the slot's.
     autodetect::ENABLED.store(rec.auto_detect, Ordering::Relaxed);
-    prepare_switch(a, menu, idx, Some(i), false).await;
+    prepare_switch(a, menu, idx).await;
     a.load_live(&rec);
     a.redetect().await; // another profile may mean other sync polarity
     menu.set_system(idx, profile::PROFILES[idx].params());
@@ -55,11 +51,9 @@ async fn save_slot(a: &mut Actions, menu: &mut Menu, i: usize) {
 }
 
 /// Switch to the profile auto-detect picked, with its defaults, then say so
-/// in a banner. Save slots, including the power-up one, are left alone. Live
-/// across clock families too; only a fallback reboot shows the banner on the
-/// next boot instead.
+/// in a banner. Save slots, including the power-up one, are left alone.
 async fn auto_switch(a: &mut Actions, menu: &mut Menu, idx: usize) {
-    prepare_switch(a, menu, idx, None, true).await;
+    prepare_switch(a, menu, idx).await;
     a.switch_live(idx);
     // The new mode may use the other VSYNC polarity (EGA 350 vs 200).
     a.redetect().await;
@@ -90,10 +84,6 @@ pub async fn ui_task(mut a: Actions) -> ! {
                                    profile::active().params(),
                                    a.records,
                                    a.last_record());
-    if autodetect::ANNOUNCE.load(Ordering::Relaxed) {
-        menu.banner(profile::active_index());
-        banner_until = Some(Instant::now() + BANNER);
-    }
     if crate::save::FACTORY_RESET.load(Ordering::Relaxed) {
         // Longer than a switch banner: the monitor may still be waking up.
         Menu::notice("Settings reset");
@@ -121,15 +111,15 @@ pub async fn ui_task(mut a: Actions) -> ! {
                 }
                 menu::Action::SetSystem(i) => {
                     switch_system(&mut a, &mut menu, i).await;
-                    detector.choose();
+                    detector.chosen();
                 }
                 menu::Action::LoadSlot(i) => {
                     load_slot(&mut a, &mut menu, i).await;
-                    detector.choose();
+                    detector.chosen();
                 }
                 menu::Action::SaveSlot(i) => {
                     save_slot(&mut a, &mut menu, i).await;
-                    detector.choose();
+                    detector.chosen();
                 }
                 menu::Action::Update => {
                     menu.render(&a.params);
@@ -144,7 +134,7 @@ pub async fn ui_task(mut a: Actions) -> ! {
         }
 
         // Auto-calibrate when a signal appears.
-        let signal = hdmi::NO_SIGNAL.load(Ordering::Relaxed) == 0;
+        let signal = dvi::NO_SIGNAL.load(Ordering::Relaxed) == 0;
         if signal && !had_signal {
             Timer::after_millis(1000).await;
             a.redetect().await;

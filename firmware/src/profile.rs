@@ -3,7 +3,7 @@
 //! A profile is everything that differs between the machines the converter
 //! can capture: dot clock (which sets clk_sys), frame geometry, where the
 //! picture starts after the sync edges, palette, and whether the source frame
-//! rate is close enough to the HDMI output's 59.925 Hz for genlock.
+//! rate is close enough to the DVI output's 59.925 Hz for genlock.
 //!
 //! The PIO capture programs always run 11 clk_sys cycles per source dot, so a
 //! profile's clk_sys is simply `11 x dot clock`:
@@ -13,17 +13,14 @@
 //!   * 16.257 MHz   (EGA 350, MDA/Hercules)                  -> 178.8 MHz
 //!
 //! Switching profiles is done live, moving the clocks if needed (clock.rs). If
-//! that fails the chip reboots into the new profile: the choice is stored in
-//! the watchdog scratch registers, which survive a watchdog reset, and `main`
-//! reads it before configuring the clocks.
+//! that fails the chip resets and starts as at power-up, with the last-used
+//! save slot.
 //!
 //! Numbers marked "nominal" come from the machine's CRTC register values, not
 //! from a measurement.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use embassy_rp::pac;
-use embassy_rp::watchdog::Watchdog;
 use crate::sync::Phase;
 use crate::board;
 use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
@@ -51,7 +48,7 @@ pub enum Card {
     Mono,
 }
 
-/// HDMI frame timing (hdmi.rs's `VideoMode` and `Tuning`). All but `Mono` share
+/// DVI frame timing (dvi.rs's `VideoMode` and `Tuning`). All but `Mono` share
 /// the 25.2 MHz pixel clock, so the output changes between them live.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum OutputFrame {
@@ -69,7 +66,7 @@ pub enum OutputFrame {
 }
 
 pub struct Profile {
-    /// The HDMI frame it is shown in.
+    /// The DVI frame it is shown in.
     pub output: OutputFrame,
     /// Menu label, at most 12 characters: the card or machine, plus the
     /// mode family when one card needs several profiles.
@@ -121,7 +118,7 @@ pub struct Profile {
     pub palette: Palette,
     /// Default for the "Low latency" (genlock) menu item. Only sources within
     /// about 0.2% of 59.925 Hz can be locked - except EGA 350-line, whose
-    /// layout has its own longer output frame and always genlocks (hdmi.rs's
+    /// layout has its own longer output frame and always genlocks (dvi.rs's
     /// EGA_TUNING).
     pub genlock: bool,
     /// Capture frame shape and buffer count.
@@ -256,7 +253,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
     // 127 characters x 8 = 1016 dots per line, 33 character rows x 8 = 264
     // lines, HSYNC at character 102 (25 characters = 200 dots before the
     // picture), VSYNC at row 29 (line 232, so 32 lines before line 0).
-    // Nominal, and 59.65 Hz is 0.5% off HDMI, so no genlock by default.
+    // Nominal, and 59.65 Hz is 0.5% off DVI, so no genlock by default.
     Profile {
         name: "C128 80COL",
         card: Card::C128,
@@ -294,7 +291,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
     // Edges line reads L350 R350 at 110 dots, and loses a border line one dot
     // either way.
     //
-    // Genlock is required, so hdmi.rs forces it on for this layout whatever
+    // Genlock is required, so dvi.rs forces it on for this layout whatever
     // the Low latency setting says: see EGA_TUNING there.
     //
     // Don't lower the HSTX pixel clock (usb_* below) to match EGA's slower
@@ -456,60 +453,4 @@ pub fn set_active(i: usize) {
 pub fn family_change(from: usize, to: usize) -> bool {
     let (a, b) = (&PROFILES[from], &PROFILES[to]);
     a.sys_hz != b.sys_hz || a.layout != b.layout || a.output != b.output
-}
-
-// ---- Persistence across the reboot ------------------------------------------
-
-const MAGIC: u32 = 0x7A2D_0000;
-
-/// What the last reboot asked for, clearing the request so a later reset
-/// that isn't ours (the watchdog, a debugger) starts as a power-up: scratch
-/// 0 holds the profile, scratch 1 an optional save slot (`MAGIC | slot`).
-/// `None` on a power-up. Call once, before `embassy_rp::init`: the watchdog
-/// registers are always accessible and scratch 0-3 are free for software.
-pub fn take_reboot_request() -> Option<(usize, Option<usize>)> {
-    let req = read_reboot_request();
-    pac::WATCHDOG.scratch0().write_value(0);
-    pac::WATCHDOG.scratch1().write_value(0);
-    req
-}
-
-/// The auto-detect state a reboot carried: (enabled, switched by
-/// auto-detect). `None` on a power-up. Clears it, like `take_reboot_request`.
-pub fn take_auto_state() -> Option<(bool, bool)> {
-    let v = pac::WATCHDOG.scratch2().read();
-    pac::WATCHDOG.scratch2().write_value(0);
-    (v & 0xFFFF_0000 == MAGIC).then_some((v & 1 != 0, v & 2 != 0))
-}
-
-fn read_reboot_request() -> Option<(usize, Option<usize>)> {
-    let v = pac::WATCHDOG.scratch0().read();
-    let i = (v & 0xFFFF) as usize;
-    if v & 0xFFFF_0000 != MAGIC || i >= PROFILES.len() {
-        return None;
-    }
-    let s = pac::WATCHDOG.scratch1().read();
-    let slot = (s & 0xFFFF) as usize;
-    let slot = if s & 0xFFFF_0000 == MAGIC && slot < board::RECORD_COUNT { Some(slot) } else { None };
-    Some((i, slot))
-}
-
-/// Remember `idx` (and optionally a save slot) and reset the chip; `main`
-/// picks it up on the way back up.
-pub fn reboot_into(wd: &mut Watchdog, idx: usize, slot: Option<usize>) -> ! {
-    reboot_with(wd, idx, slot, false)
-}
-
-/// `reboot_into`, also carrying the auto-detect setting (which a profile
-/// with no slot has nowhere else to keep) and whether the switch was
-/// auto-detect's, so the next boot can say so.
-pub fn reboot_with(wd: &mut Watchdog, idx: usize, slot: Option<usize>, announce: bool) -> ! {
-    let auto = crate::autodetect::ENABLED.load(Ordering::Relaxed);
-    wd.set_scratch(0, MAGIC | idx as u32);
-    wd.set_scratch(1, slot.map_or(0, |s| MAGIC | s as u32));
-    wd.set_scratch(2, MAGIC | auto as u32 | (announce as u32) << 1);
-    wd.trigger_reset();
-    loop {
-        cortex_m::asm::wfi();
-    }
 }

@@ -63,6 +63,9 @@ pub const SYNC_OFF: usize = 6;  // HSYNC at PIN_BASE+6, VSYNC at +7
 #[cfg(not(any(feature = "rev1_1", feature = "kit")))]
 pub const SYNC_OFF: usize = 4;
 
+///The external crystal on the board
+pub const XOSC: u32 = 12_000_000;
+
 /// Board revision, shown on the menu's Info page.
 #[cfg(feature = "rev1_1")]
 pub const NAME: &str = "rev1.1";
@@ -129,8 +132,10 @@ cfg_if::cfg_if! {
             pub mod storage {
                 /// 7-bit I2C address of the EEPROM.
                 pub const I2C_ADDR: u8 = 0x50;
-                /// Bus speed: 400 kHz fast mode.
-                pub const I2C_HZ: u32 = 400_000;
+                /// Bus speed derived from clk_sys, the divider is only
+                /// set once but clk_sys changes based on mode.  This
+                /// gives us wiggle room to not exceed 400khz
+                pub const I2C_HZ: u32 = 350_000;
                 /// Size in bytes: Microchip 24LC08BT (1 KB).
                 pub const EEPROM_BYTES: u16 = 1024;
                 /// Page write buffer. A single write must not cross a page

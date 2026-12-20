@@ -69,15 +69,16 @@ static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::n
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    //currently only MDA request a reboot, as it needs a 27Mhz clock
-    //we could rework it to go live at some point.  We do used reboot
-    //as a fallback.  Use the profile in this case for clock configuration
+    // A live switch to or from MDA reboots, as it needs another HDMI pixel
+    // clock (27 MHz); so does any switch that fails. After such a reboot,
+    // start the clocks with the requested profile.
     let boot_req = profile::take_reboot_request();
     let boot_auto = profile::take_auto_state();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
 
-    let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
-    clock::init();
+    let pr = profile::active();
+    let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config(pr)));
+    clock::init(pr);
 
     // Where the save slots are stored, EEPROM or Flash
     let mut store = board::open_store!(p, Irqs);
@@ -91,9 +92,10 @@ async fn main(spawner: Spawner) {
         save::factory_reset(&mut store, &buttons[4]).await;
     }
 
-    //if this was a reboot request use the same profile, otherwise use
-    //the last saved profile, fallback to defaults
+    // After a reboot request use its profile, otherwise the last saved one,
+    // or profile 0 with defaults.
     let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
+    profile::set_active(idx);
 
     // Auto-detect: a reboot carries the running setting (and whether
     // auto-detect caused it); a power-up takes the record's.
@@ -102,17 +104,11 @@ async fn main(spawner: Spawner) {
     autodetect::ENABLED.store(auto, Ordering::Relaxed);
     autodetect::ANNOUNCE.store(announce, Ordering::Relaxed);
 
-    // Power-up only: the clock came up as profile 0's. If the saved profile
-    // is in another family, move clk_sys now (nothing runs from it yet);
-    // reboot with a request only if that fails or the profile needs more
-    // than clk_sys changed.
-    if boot_req.is_none()
-        && (profile::needs_reboot(0, idx) || !clock::set_sys(&profile::PROFILES[idx]))
-    {
+    // Move the clocks to the profile if they aren't there already. After the
+    // auto-detect state is set, because reboot_into carries it.
+    if !clock::set_clocks(profile::active()) {
         profile::reboot_into(&mut wd, idx, slot);
     }
-
-    profile::set_active(idx);
 
     hdmi::apply_profile();
 

@@ -109,7 +109,7 @@ impl Actions {
         let halted = capture::halt(200).await;
         let ok = halted && {
             profile::set_active(idx);
-            clock::set_sys(&profile::PROFILES[idx])
+            clock::set_clocks(profile::active())
         };
         if halted {
             // Even if clk_sys failed: core 1 must never index the old

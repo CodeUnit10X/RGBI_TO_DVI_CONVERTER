@@ -750,16 +750,24 @@ const CHUNK_MONO: usize = 4;
 /// LUT, in its opaque words `lo..hi`. `shift` is half of what the line has
 /// beyond 640 pixels, in 2-pixel words. Up to ~220 stores, done once per line
 /// when its conversion ends.
+///
+/// This runs inside an EGA 350 line's budget (one output line, ~31.8 us), so
+/// the span is bounds checked once and the loop itself has no checks: a check
+/// on every store made the menu overrun the line and kill the output.
 #[inline(always)]
 fn overlay_line(lut: &[u32; 256], ov: *const u32, lo: usize, hi: usize, buf: usize, shift: usize) {
     let dst = unsafe { &mut *linebuf(buf) };
-    for i in lo..hi {
-        let w = unsafe { read_volatile(ov.add(i - OV_X_WORD)) };
-        let o = CMD_WORDS + shift + i * 4;
-        dst[o] = lut[(w & 0xFF) as usize];
-        dst[o + 1] = lut[((w >> 8) & 0xFF) as usize];
-        dst[o + 2] = lut[((w >> 16) & 0xFF) as usize];
-        dst[o + 3] = lut[(w >> 24) as usize];
+    let start = CMD_WORDS + shift + lo * 4;
+    let Some(out) = dst.get_mut(start..start + hi.saturating_sub(lo) * 4) else {
+        return;
+    };
+    let ov = unsafe { ov.add(lo - OV_X_WORD) };
+    for (k, d) in out.chunks_exact_mut(4).enumerate() {
+        let w = unsafe { read_volatile(ov.add(k)) };
+        d[0] = lut[(w & 0xFF) as usize];
+        d[1] = lut[((w >> 8) & 0xFF) as usize];
+        d[2] = lut[((w >> 16) & 0xFF) as usize];
+        d[3] = lut[(w >> 24) as usize];
     }
 }
 

@@ -111,15 +111,29 @@ pub const fn raw(c: u8) -> u8 {
 
 /// Fill a rectangle in box coordinates: dots across, captured lines down.
 /// Clipped to the box. `c` is a CGA color index.
+///
+/// Drawing runs on core 0 between executor polls, and EGA 350's capture
+/// must be re-armed within ~0.7 ms of each frame's end, so whole words are
+/// stored at once and only the ragged edges go dot by dot.
 pub fn fill(x: usize, y: usize, w: usize, h: usize, c: u8) {
     let n = raw(c) as u32;
+    let all = n * 0x1111_1111;
     let buf = unsafe { &mut *BUF.0.get() };
+    let end = (x + w).min(OV_WORDS * 8);
     for line in y..(y + h).min(OV_LINES) {
-        for d in x..(x + w).min(OV_WORDS * 8) {
-            // 8 dots per word, leftmost dot in the low nibble.
-            let (word, shift) = (d / 8, (d % 8) * 4);
-            let w = &mut buf[line][word];
-            *w = (*w & !(0xF << shift)) | (n << shift);
+        let row = &mut buf[line];
+        let mut d = x;
+        while d < end {
+            if d % 8 == 0 && d + 8 <= end {
+                row[d / 8] = all;
+                d += 8;
+            } else {
+                // 8 dots per word, leftmost dot in the low nibble.
+                let shift = (d % 8) * 4;
+                let w = &mut row[d / 8];
+                *w = (*w & !(0xF << shift)) | (n << shift);
+                d += 1;
+            }
         }
     }
 }
@@ -128,6 +142,27 @@ pub fn fill(x: usize, y: usize, w: usize, h: usize, c: u8) {
 /// at dot `x`, line `y`, each font pixel 2 dots wide. With `bg` None only the
 /// glyph's own pixels are drawn.
 fn glyph_at(x: usize, y: usize, glyph: [u8; 8], fg: u8, bg: Option<u8>) {
+    // Every glyph the menu draws starts on a word: write its 16 dots as two
+    // whole words per line (see `fill` for why speed matters).
+    if let Some(bg) = bg {
+        if x % 8 == 0 && x / 8 + 2 <= OV_WORDS {
+            let (f, b) = (raw(fg) as u32, raw(bg) as u32);
+            let buf = unsafe { &mut *BUF.0.get() };
+            for (r, bits) in glyph.iter().enumerate() {
+                let Some(row) = buf.get_mut(y + r) else { break };
+                for half in 0..2 {
+                    let mut w = 0u32;
+                    for p in 0..4 {
+                        // One font pixel = two dots; bit 0 is leftmost.
+                        let c = if bits & (1 << (half * 4 + p)) != 0 { f } else { b };
+                        w |= (c | (c << 4)) << (p * 8);
+                    }
+                    row[x / 8 + half] = w;
+                }
+            }
+            return;
+        }
+    }
     for (r, bits) in glyph.iter().enumerate() {
         for p in 0..8 {
             let c = if bits & (1 << p) != 0 { Some(fg) } else { bg };

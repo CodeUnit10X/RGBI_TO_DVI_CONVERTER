@@ -29,7 +29,7 @@ use embassy_time::Instant;
 use crate::capture::{
     to_cga, CAPTURE_DMA_CH, CONSUMER_DVI, FRAMES, LINES, WIDTH, WORDS_PER_LINE,
 };
-use crate::overlay::{self, OV_WORDS, OV_X_WORD, OV_Y};
+use crate::overlay::{self, OV_X_WORD, OV_Y};
 use crate::profile::{self, OutputFrame, Palette};
 
 /// How far core 1's start-up (`run`) got; for debugging a board with no
@@ -654,8 +654,9 @@ const EGA_WORDS_PER_LINE: usize = crate::capture::EGA6.words_per_line;
 static ZERO_LINE: [u32; EGA_WORDS_PER_LINE] = [0; EGA_WORDS_PER_LINE];
 
 /// Convert source words `from..to` of the line at `src` into the pixel part
-/// of line buffer `buf`. Inside the overlay box (when `ov` is not null) the
-/// overlay's words are used instead of the source's, at no extra cost.
+/// of line buffer `buf`. In the overlay's opaque words `ov_lo..ov_hi` (when
+/// `ov` is not null) its words are used instead of the source's, at no extra
+/// cost.
 /// Reads are volatile because a live source is being written by the capture
 /// DMA at the same time.
 #[inline(always)]
@@ -663,13 +664,15 @@ fn convert_chunk(
     lut: &[u32; 256],
     src: *const u32,
     ov: *const u32,
+    ov_lo: usize,
+    ov_hi: usize,
     buf: usize,
     from: usize,
     to: usize,
 ) {
     let dst = unsafe { &mut *linebuf(buf) };
     for i in from..to {
-        let w = if !ov.is_null() && i >= OV_X_WORD && i < OV_X_WORD + OV_WORDS {
+        let w = if !ov.is_null() && i >= ov_lo && i < ov_hi {
             unsafe { read_volatile(ov.add(i - OV_X_WORD)) }
         } else {
             unsafe { read_volatile(src.add(i)) }
@@ -744,14 +747,15 @@ const CHUNK_MONO: usize = 4;
 
 /// Draw OSD row `ov` over a converted EGA6 or MDA line in buffer `buf`,
 /// centered as in RGBI4 modes (output pixel = overlay dot), through the RGBI4
-/// LUT. `shift` is half of what the line has beyond 640 pixels, in 2-pixel words.
-/// ~200 stores, done once per line when its conversion ends.
+/// LUT, in its opaque words `lo..hi`. `shift` is half of what the line has
+/// beyond 640 pixels, in 2-pixel words. Up to ~220 stores, done once per line
+/// when its conversion ends.
 #[inline(always)]
-fn overlay_line(lut: &[u32; 256], ov: *const u32, buf: usize, shift: usize) {
+fn overlay_line(lut: &[u32; 256], ov: *const u32, lo: usize, hi: usize, buf: usize, shift: usize) {
     let dst = unsafe { &mut *linebuf(buf) };
-    for k in 0..OV_WORDS {
-        let w = unsafe { read_volatile(ov.add(k)) };
-        let o = CMD_WORDS + shift + (OV_X_WORD + k) * 4;
+    for i in lo..hi {
+        let w = unsafe { read_volatile(ov.add(i - OV_X_WORD)) };
+        let o = CMD_WORDS + shift + i * 4;
         dst[o] = lut[(w & 0xFF) as usize];
         dst[o + 1] = lut[((w >> 8) & 0xFF) as usize];
         dst[o + 2] = lut[((w >> 16) & 0xFF) as usize];
@@ -828,6 +832,9 @@ struct Pending {
     /// converting; EGA6 and MDA draw it once the line is done (`overlay_line`),
     /// then clears this.
     ov: *const u32,
+    /// The capture words the overlay row replaces (`overlay::opaque_words`).
+    ov_lo: usize,
+    ov_hi: usize,
     line: usize,
     pos: usize,
     words_per_line: usize,
@@ -855,12 +862,14 @@ impl Pending {
             PixelLut::Rgbi4(_) => line,
             PixelLut::Ega6(..) | PixelLut::Mono2(..) => (line + EGA_BORDER as usize) / 2,
         };
-        let ov = if overlay::is_on() && ov_line >= OV_Y && ov_line < OV_Y + overlay::shown_lines() {
-            overlay::row_ptr(ov_line - OV_Y)
+        let (ov, ov_lo, ov_hi) = if overlay::is_on() && ov_line >= OV_Y && ov_line < OV_Y + overlay::shown_lines() {
+            let (lo, hi) = overlay::opaque_words(ov_line - OV_Y);
+            let ov = if lo < hi { overlay::row_ptr(ov_line - OV_Y) } else { core::ptr::null() };
+            (ov, lo, hi)
         } else {
-            core::ptr::null()
+            (core::ptr::null(), 0, 0)
         };
-        Self { src: line_ptr(src, line, words_per_line), live, fallback, ov, line, pos: 0, words_per_line }
+        Self { src: line_ptr(src, line, words_per_line), live, fallback, ov, ov_lo, ov_hi, line, pos: 0, words_per_line }
     }
 
     /// Convert one chunk of whatever has been captured; true when complete.
@@ -876,7 +885,7 @@ impl Pending {
             match lut {
                 PixelLut::Rgbi4(t) => {
                     let to = (self.pos + CHUNK).min(limit);
-                    convert_chunk(t, self.src, self.ov, self.line, self.pos, to);
+                    convert_chunk(t, self.src, self.ov, self.ov_lo, self.ov_hi, self.line, self.pos, to);
                     self.pos = to;
                 }
                 PixelLut::Ega6(t1, t2, t4) => {
@@ -887,7 +896,7 @@ impl Pending {
                     convert_chunk_ega6(t1, t2, self.src, self.ov, self.line, self.pos, to);
                     self.pos = to;
                     if self.pos >= self.words_per_line && !self.ov.is_null() {
-                        overlay_line(t4, self.ov, self.line, 0);
+                        overlay_line(t4, self.ov, self.ov_lo, self.ov_hi, self.line, 0);
                         self.ov = core::ptr::null();
                     }
                 }
@@ -896,7 +905,7 @@ impl Pending {
                     convert_chunk_mono(t, self.src, self.line, self.pos, to);
                     self.pos = to;
                     if self.pos >= self.words_per_line && !self.ov.is_null() {
-                        overlay_line(t4, self.ov, self.line, MONO_OV_SHIFT);
+                        overlay_line(t4, self.ov, self.ov_lo, self.ov_hi, self.line, MONO_OV_SHIFT);
                         self.ov = core::ptr::null();
                     }
                 }
@@ -918,14 +927,14 @@ impl Pending {
                 UNDERRUN.fetch_add(1, Ordering::Relaxed);
                 match lut {
                     PixelLut::Rgbi4(t) => {
-                        convert_chunk(t, self.fallback, self.ov, self.line, self.pos, self.words_per_line);
+                        convert_chunk(t, self.fallback, self.ov, self.ov_lo, self.ov_hi, self.line, self.pos, self.words_per_line);
                     }
                     PixelLut::Ega6(t1, t2, t4) => {
                         // words_per_line (128) is even, and pos is always
                         // even (see step), so this range is always paired.
                         convert_chunk_ega6(t1, t2, self.fallback, self.ov, self.line, self.pos, self.words_per_line);
                         if !self.ov.is_null() {
-                            overlay_line(t4, self.ov, self.line, 0);
+                            overlay_line(t4, self.ov, self.ov_lo, self.ov_hi, self.line, 0);
                             self.ov = core::ptr::null();
                         }
                     }

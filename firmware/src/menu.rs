@@ -122,16 +122,15 @@ const _: () = assert!(HELP_ROW == overlay::ROWS - 1);
 const BAR_COL: usize = overlay::COLS - 1;
 const _: () = assert!(VISIBLE >= 3); // arrows + at least one track row
 
-// Colors (CGA indices).
+// Colors (CGA indices), Turbo Vision style; the window itself is overlay.rs's.
 const BG: u8 = 1; // blue
-const FG: u8 = 15; // white
-const TITLE_BG: u8 = 3; // cyan
-const TITLE_FG: u8 = 0; // black
-const SEL_BG: u8 = 14; // yellow
-const SEL_FG: u8 = 0;
-const INFO: u8 = 11; // light cyan
-const BAR_DIM: u8 = 9; // light blue: track, and an arrow with nothing past it
-const BAR_LIT: u8 = 15; // white: thumb, and an arrow with more past it
+const FG: u8 = 7; // light gray
+const SEL_BG: u8 = 2; // green
+const SEL_FG: u8 = 15; // white
+const HELP: u8 = 7;
+const HELP_KEY: u8 = 12; // light red: the key in "KEY=action"
+const BAR_DIM: u8 = 3; // cyan: track, and an arrow with nothing past it
+const BAR_LIT: u8 = 11; // light cyan: thumb, and an arrow with more past it
 
 const ARROW_UP: [u8; 8] = [0x00, 0x18, 0x3C, 0x7E, 0xFF, 0x00, 0x00, 0x00];
 const ARROW_DOWN: [u8; 8] = [0x00, 0x00, 0x00, 0xFF, 0x7E, 0x3C, 0x18, 0x00];
@@ -351,9 +350,7 @@ impl Menu {
 
     /// Any one-line notice in the title row, shown on its own (menu closed).
     pub fn notice(text: &str) {
-        overlay::clear_row(0, TITLE_BG);
-        overlay::text(1, 0, text, TITLE_FG, TITLE_BG);
-        overlay::show_banner();
+        overlay::banner(text);
     }
 
     /// Redraw the overlay (or hide it when closed).
@@ -363,14 +360,13 @@ impl Menu {
             return;
         }
 
-        overlay::clear_row(0, TITLE_BG);
         let mut title: String<24> = String::new();
         let _ = match self.page {
             Page::Main => title.push_str("SYSTEM SETUP").map_err(|_| core::fmt::Error),
             // FW_VERSION: short `git describe` (build.rs), e.g. v2.0.0+3*.
             Page::Info => write!(title, "INFO {} {}", crate::board::NAME, crate::FW_VERSION),
         };
-        overlay::text(3, 0, &title, TITLE_FG, TITLE_BG);
+        overlay::menu_window(&title);
 
         let help = match self.page {
             Page::Main => {
@@ -389,10 +385,26 @@ impl Menu {
                 if self.msg.is_empty() { "PRESS=back  R=clear err" } else { self.msg }
             }
         };
-        overlay::clear_row(HELP_ROW, BG);
-        overlay::text(0, HELP_ROW, help, INFO, BG);
+        Self::help_line(help);
 
         overlay::show(true);
+    }
+
+    /// The help row: the key before each `=` in light red, the rest gray
+    /// ("PRESS=select  L/R=adjust"). Messages without one are all gray.
+    fn help_line(s: &str) {
+        overlay::clear_row(HELP_ROW, BG);
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let end = b[i..].iter().position(|&c| c == b' ').map_or(b.len(), |p| i + p);
+            let eq = b[i..end].iter().position(|&c| c == b'=').map(|p| i + p);
+            for j in i..end {
+                let key = eq.is_some_and(|e| j < e);
+                overlay::put_char(j, HELP_ROW, b[j], if key { HELP_KEY } else { HELP }, BG);
+            }
+            i = end + 1;
+        }
     }
 
     fn render_main(&self, p: &Params) {
@@ -408,7 +420,7 @@ impl Menu {
             let sel = item == self.cursor;
             let (fg, bg) = if sel { (SEL_FG, SEL_BG) } else { (FG, BG) };
             let mut s: String<24> = String::new();
-            let _ = s.push_str(if sel { "> " } else { "  " });
+            let _ = s.push(' '); // the highlight bar marks the selection
             let _ = match item {
                 SYSTEM => {
                     // '*' marks a choice that isn't applied yet.
@@ -495,7 +507,7 @@ impl Menu {
     /// whole list fits.
     fn render_scroll_bar(&self) {
         // Clear the column under the highlighted row too.
-        overlay::fill(BAR_COL * 16, FIRST_ROW * 8, 16, VISIBLE * 8, BG);
+        overlay::fill(overlay::cell_x(BAR_COL), overlay::row_y(FIRST_ROW), 16, VISIBLE * 8, BG);
         if ITEMS <= VISIBLE {
             return;
         }
@@ -507,8 +519,8 @@ impl Menu {
 
         // Track: the rows between the arrows, a 4-dot line centered in the
         // column. Thumb: the share of the list in view, at least 4 lines.
-        let (x, w) = (BAR_COL * 16 + 6, 4);
-        let top = (FIRST_ROW + 1) * 8;
+        let (x, w) = (overlay::cell_x(BAR_COL) + 6, 4);
+        let top = overlay::row_y(FIRST_ROW + 1);
         let len = (VISIBLE - 2) * 8;
         overlay::fill(x, top, w, len, BAR_DIM);
         let t0 = top + self.first * len / ITEMS;

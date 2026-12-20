@@ -6,7 +6,7 @@ wiring and your computer's video pinout before connecting anything.
 
 This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
 
-The source code, schematics, and PCB files have not been publicly released yet.
+Hardware schematics, and PCB files have not been publicly released yet.
 
 > **WARNING: Tandy 1000, 1000A and 1000HD owners:** these computers put +12 V on pin 7 of the RGBI connector, which will damage the
 > v1.1 PCB and the carrier board. Clip pin 7 on your cable before connecting, see [Cables](#2a-cables).

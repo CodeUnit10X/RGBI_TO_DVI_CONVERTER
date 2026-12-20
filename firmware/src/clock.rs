@@ -12,11 +12,11 @@
 //! (`clocks::clk_sys_freq`) keeps the boot value: use `sys_hz` instead.
 
 use core::sync::atomic::{AtomicU32, Ordering};
-
+use embassy_rp::clocks::{ClockConfig, PeriClkSrc, PllConfig};
 use embassy_rp::pac;
 use embassy_rp::pac::clocks::vals::{ClkSysCtrlAuxsrc, ClkSysCtrlSrc};
 use embassy_time::{Duration, Instant};
-
+use crate::profile;
 use crate::profile::Profile;
 
 /// clk_sys right now, in Hz.
@@ -33,6 +33,7 @@ pub fn init() {
 pub fn sys_hz() -> u32 {
     SYS_HZ.load(Ordering::Relaxed)
 }
+
 
 /// Move clk_sys to `p`'s PLL_SYS setting, if it isn't there already. False
 /// if PLL_SYS didn't lock: clk_sys is then left on PLL_USB (126 MHz), which
@@ -102,4 +103,35 @@ fn pll_sys_finish(p: &Profile) {
     });
     pll.pwr().modify(|w| w.set_postdivpd(false));
     cortex_m::asm::delay(100);
+}
+
+
+/// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
+/// 157.5 MHz (Tandy/CGA/PCjr/EGA 200), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
+/// which needs refdiv 2; see profile.rs). The profile is chosen before this
+/// runs, from the value the last reboot left in watchdog scratch; clock.rs
+/// changes clk_sys live after that.
+pub fn clock_config() -> ClockConfig {
+    let pr = profile::active();
+    let mut c = ClockConfig::crystal(12_000_000);
+    if let Some(xosc) = c.xosc.as_mut() {
+        xosc.sys_pll = Some(PllConfig {
+            refdiv: pr.refdiv as _,
+            fbdiv: pr.fbdiv as _,
+            post_div1: pr.post_div1 as _,
+            post_div2: pr.post_div2 as _,
+        });
+        xosc.usb_pll = Some(PllConfig {
+            refdiv: pr.usb_refdiv as _,
+            fbdiv: pr.usb_fbdiv as _,
+            post_div1: pr.usb_post_div1 as _,
+            post_div2: pr.usb_post_div2 as _,
+        }); // drives clk_hstx (pixel clock = clk_hstx / 5); see profile.rs
+    }
+    c.usb_clk = None; // USB and ADC are unused; PLL_USB drives HSTX
+    c.adc_clk = None;
+    // clk_peri (the EEPROM's I2C) from PLL_USB, which never changes without a
+    // reboot, so it doesn't change when clock.rs moves clk_sys.
+    c.peri_clk_src = Some(PeriClkSrc::PllUsb);
+    c
 }

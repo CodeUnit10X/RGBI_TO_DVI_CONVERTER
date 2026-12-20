@@ -1,10 +1,5 @@
-//! Vintage RGBI -> HDMI (Tandy 1000, CGA/PCjr, C128 80-column, EGA): capture,
-//! HDMI output, on-screen menu.
-
-
 #![no_std]
 #![no_main]
-
 
 mod board;
 mod capture;
@@ -20,14 +15,15 @@ mod sync;
 mod autodetect;
 mod clock;
 
+
+
 use core::sync::atomic::Ordering;
 use capture::*;
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 use embassy_rp::i2c;
 use embassy_rp::block::ImageDef;
-use embassy_rp::clocks::{ClockConfig, PeriClkSrc, PllConfig};
 use embassy_rp::dma::{self, Channel as DmaChannel};
 use embassy_rp::peripherals::{DMA_CH0, PIO0, PIO1};
 use embassy_rp::pio::{InterruptHandler as PioIrq, Pio};
@@ -38,6 +34,7 @@ use static_cell::ConstStaticCell;
 use crate::actions::Actions;
 use crate::save::Record;
 use crate::ui::ui_task;
+use crate::clock::clock_config;
 
 /// Firmware version, from `git describe` at build time (see build.rs).
 pub const FW_VERSION: &str = env!("FW_VERSION");
@@ -63,46 +60,18 @@ bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioIrq<PIO0>;
     PIO1_IRQ_0 => PioIrq<PIO1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
-    // The EEPROM (rev2 only); board::EepromI2c is I2C0.
-    #[cfg(feature = "rev2")]
+    // The EEPROM (rev1.1 only); board::EepromI2c is I2C0.
+    #[cfg(feature = "rev1_1")]
     I2C0_IRQ => i2c::InterruptHandler<board::EepromI2c>;
 });
 
 static CORE1_STACK: ConstStaticCell<Stack<8192>> = ConstStaticCell::new(Stack::new());
 
-/// clk_sys = 11 x the active profile's dot clock, from the 12 MHz crystal:
-/// 157.5 MHz (Tandy/CGA/PCjr/EGA 200), 176 MHz (C128) or 178.8 MHz (EGA 350-line,
-/// which needs refdiv 2; see profile.rs). The profile is chosen before this
-/// runs, from the value the last reboot left in watchdog scratch; clock.rs
-/// changes clk_sys live after that.
-fn clock_config() -> ClockConfig {
-    let pr = profile::active();
-    let mut c = ClockConfig::crystal(12_000_000);
-    if let Some(xosc) = c.xosc.as_mut() {
-        xosc.sys_pll = Some(PllConfig {
-            refdiv: pr.refdiv as _,
-            fbdiv: pr.fbdiv as _,
-            post_div1: pr.post_div1 as _,
-            post_div2: pr.post_div2 as _,
-        });
-        xosc.usb_pll = Some(PllConfig {
-            refdiv: pr.usb_refdiv as _,
-            fbdiv: pr.usb_fbdiv as _,
-            post_div1: pr.usb_post_div1 as _,
-            post_div2: pr.usb_post_div2 as _,
-        }); // drives clk_hstx (pixel clock = clk_hstx / 5); see profile.rs
-    }
-    c.usb_clk = None; // USB and ADC are unused; PLL_USB drives HSTX
-    c.adc_clk = None;
-    // clk_peri (the EEPROM's I2C) from PLL_USB, which never changes without a
-    // reboot, so it doesn't change when clock.rs moves clk_sys.
-    c.peri_clk_src = Some(PeriClkSrc::PllUsb);
-    c
-}
-
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    // After a reboot we requested, use its profile to set the clocks.
+    //currently only MDA request a reboot, as it needs a 27Mhz clock
+    //we could rework it to go live at some point.  We do used reboot
+    //as a fallback.  Use the profile in this case for clock configuration
     let boot_req = profile::take_reboot_request();
     let boot_auto = profile::take_auto_state();
     profile::set_active(boot_req.map_or(0, |(i, _)| i));
@@ -110,18 +79,20 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(embassy_rp::config::Config::new(clock_config()));
     clock::init();
 
-    // Where the save slots are stored.
+    // Where the save slots are stored, EEPROM or Flash
     let mut store = board::open_store!(p, Irqs);
 
     let mut wd: Watchdog = Watchdog::new(p.WATCHDOG);
 
-    // Buttons first: holding the center one at power-up is a factory reset
-    // (save::factory_reset), which must happen before the slot is restored.
+    // If this was not a reboot request, check for factory reset
+    // when user holds the middle button down for RESET_HOLD
     let buttons = board::buttons!(p);
     if boot_req.is_none() {
         save::factory_reset(&mut store, &buttons[4]).await;
     }
 
+    //if this was a reboot request use the same profile, otherwise use
+    //the last saved profile, fallback to defaults
     let (idx, slot, rec) = save::boot_choice(&mut store, boot_req).await;
 
     // Auto-detect: a reboot carries the running setting (and whether

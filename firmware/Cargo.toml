@@ -24,12 +24,12 @@ cfg-if = "1.0.5"
 
 [features]
 # Exactly one board feature must be enabled. See src/board.rs.
-#   cargo build --release                                       Rev 2 PCB (default)
+#   cargo build --release                                        Rev 1.1 PCB (default)
 #   cargo build --release --no-default-features --features rev1  Rev 1 PCB
 #   cargo build --release --no-default-features --features kit   Feather RP2350 HSTX carrier kit (K1)
-default = ["rev2"]
+default = ["rev1_1"]
 rev1 = []
-rev2 = []
+rev1_1 = []
 kit = []
 
 [profile.release]

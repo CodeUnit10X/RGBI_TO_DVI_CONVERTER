@@ -473,7 +473,7 @@ impl<const N: usize> Capture<N> {
         // EGA 6-bit sampler: same timing, but 6 bits/pixel and autopush every
         // 30 bits (5 pixels). Pixels fill bits [31:2] of each word; bits [1:0]
         // are left over from the previous word. Needs 6 contiguous color pins
-        // before the sync pins (rev2 and kit; see board::SYNC_OFF).
+        // before the sync pins (rev1.1 and kit; see board::SYNC_OFF).
         let sample_ega6_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",
@@ -486,7 +486,7 @@ impl<const N: usize> Capture<N> {
         );
 
         // MDA 2-bit sampler: reads I and B' (the MDA's intensity and video pins,
-        // next to each other on rev2 and the kit), autopush every 16 pixels.
+        // next to each other on rev1.1 and the kit), autopush every 16 pixels.
         let sample_mono2_prg = pio_asm!(
             "    pull block",           // one-time: OSR = pixels - 1
             ".wrap_target",
@@ -504,7 +504,7 @@ impl<const N: usize> Capture<N> {
         let sample_mono2 = common.load_program(&sample_mono2_prg.program);
 
         let in_pins: [&Pin<'static, PIO0>; N] = core::array::from_fn(|i| &pins[i]);
-        let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev2/kit, 0 on rev1
+        let sync_skip = crate::board::SYNC_OFF - 4;   // 2 on rev1.1/kit, 0 on rev1
 
         // clock_divider defaults to 1: one PIO cycle per sys clock.
         let mut cfg = Config::default();

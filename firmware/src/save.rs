@@ -5,19 +5,19 @@ use crate::capture::Params;
 use crate::{hdmi, profile};
 
 
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 pub use eeprom::EepromStore;
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 pub type Store = EepromStore<crate::board::EepromI2c>;
 
-#[cfg(not(feature = "rev2"))]
+#[cfg(not(feature = "rev1_1"))]
 pub use flash::FlashStore;
-#[cfg(not(feature = "rev2"))]
+#[cfg(not(feature = "rev1_1"))]
 pub type Store = FlashStore;
 
 // First byte of a 16-byte EEPROM record. The flash backend (rev1 and kit) has
 // its own page layout.
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 const MAGIC: u8 = 0xA5;
 
 // ---- Factory reset -------------------------------------------------------------
@@ -111,7 +111,7 @@ impl Record {
             auto_detect: crate::autodetect::ENABLED.load(Ordering::Relaxed),
         }
     }
-    #[cfg(feature = "rev2")]
+    #[cfg(feature = "rev1_1")]
     pub fn write_to(&self, out: &mut [u8; 16]) {
         out[0] = MAGIC;
         out[1] = self.profile_id;
@@ -123,7 +123,7 @@ impl Record {
         out[14..].copy_from_slice(&crc.to_le_bytes());
     }
 
-    #[cfg(feature = "rev2")]
+    #[cfg(feature = "rev1_1")]
     pub fn from_bytes(b: [u8; 16]) -> Option<Self> {
         if b[0] != MAGIC || crc16(&b[..14]) != u16::from_le_bytes([b[14], b[15]]) ||
             b[1] as usize >= profile::PROFILES.len() {
@@ -140,7 +140,7 @@ impl Record {
     }
 }
 
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 fn crc16(data: &[u8]) -> u16 {
     let mut crc = 0xFFFFu16;
     for &b in data {
@@ -161,7 +161,7 @@ pub trait RecordStore {
     async fn clear(&mut self) -> Result<(), Self::Error>;
 }
 
-#[cfg(feature = "rev2")]
+#[cfg(feature = "rev1_1")]
 mod eeprom {
     use embassy_rp::{i2c, Peri};
     use embassy_rp::i2c::{I2c, SclPin, SdaPin, Instance};
@@ -288,7 +288,7 @@ mod eeprom {
     }
 }
 
-#[cfg(not(feature = "rev2"))]
+#[cfg(not(feature = "rev1_1"))]
 mod flash {
     //! Records in the last 4 KB sector of flash, kept as an append-only log.
     //!

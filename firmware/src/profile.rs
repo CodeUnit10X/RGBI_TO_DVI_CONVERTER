@@ -27,7 +27,7 @@ use embassy_rp::watchdog::Watchdog;
 use crate::sync::Phase;
 use crate::board;
 use crate::capture::{Layout, Params, CLKS_PER_DOT, RGBI4};
-#[cfg(any(feature = "rev2", feature = "kit"))]
+#[cfg(any(feature = "rev1_1", feature = "kit"))]
 use crate::capture::{EGA6, MONO2};
 
 /// How the 4-bit capture nibble (bit0=R bit1=G bit2=B bit3=I) becomes color.
@@ -283,7 +283,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
         layout: RGBI4,
         output: OutputFrame::Standard,
     },
-    #[cfg(any(feature = "rev2", feature = "kit"))]
+    #[cfg(any(feature = "rev1_1", feature = "kit"))]
     // EGA 350-line (mode 10h / 8x14 text), 21.85 kHz line rate. clk_sys needs
     // 11 x 16.257 MHz = 178.8 MHz. refdiv 1 would need a 1788 MHz VCO, over the
     // 1600 MHz limit; refdiv 2 gives an 894 MHz VCO, about 0.015% low.
@@ -362,7 +362,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
         layout: RGBI4,
         output: OutputFrame::Standard,
     },
-    #[cfg(any(feature = "rev2", feature = "kit"))]
+    #[cfg(any(feature = "rev1_1", feature = "kit"))]
     // MDA and Hercules, and an EGA card set up for a monochrome monitor: 16.257
     // MHz, 882 dots (98 characters x 9) and 370 lines, so 18.43 kHz and 49.8 Hz.
     // Video is on DE-9 pin 7 (EGA's B') and intensity on pin 6.
@@ -400,7 +400,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
         layout: MONO2,
         output: OutputFrame::Mono,
     },
-    #[cfg(any(feature = "rev2", feature = "kit"))]
+    #[cfg(any(feature = "rev1_1", feature = "kit"))]
     // EGA 40-column text (modes 0 and 1) on an enhanced color monitor setting.
     // Sierra's AGI games use it for text screens. Same clock and 366 lines as
     // EGA 350, but 752 dots per line instead of 744, so 21.62 kHz and 59.07 Hz.

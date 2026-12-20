@@ -332,7 +332,7 @@ pub static PROFILES: [Profile; 5 + 3 * board::HAS_EGA as usize] = [
     // hdelay_dots and vskip are exact on a real EGA card in mode 0Dh, which most
     // 200-line EGA games use. Modes 4 and 5 start at the same dot. The 640-wide
     // ones (6 and 0Eh) start 7 dots earlier and a line lower: use a slot with
-    // H +7, V -1 for those. See docs/sync-captures.md.
+    // H +7, V -1 for those.
     Profile {
         name: "EGA 200",
         card: Card::Ega,

@@ -50,11 +50,25 @@ fn version() {
     println!("cargo:rustc-env=FW_DESCRIBE={full}");
 
     // Re-run on a commit, checkout, tag or staged change, and on source edits
-    // (for the dirty mark). Skip missing paths: they make cargo re-run every
-    // build.
-    for p in [".git/HEAD", ".git/index", ".git/refs", ".git/packed-refs", "src", "Cargo.toml"] {
-        if std::path::Path::new(p).exists() {
-            println!("cargo:rerun-if-changed={p}");
+    // (for the dirty mark). Ask git where its directory is: the crate is in a
+    // subfolder of the repository. Skip missing paths: they make cargo re-run
+    // every build.
+    let git_dir = Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| PathBuf::from(s.trim()));
+    let mut watch: Vec<PathBuf> = vec!["src".into(), "Cargo.toml".into()];
+    if let Some(g) = git_dir {
+        for f in ["HEAD", "index", "refs", "packed-refs"] {
+            watch.push(g.join(f));
+        }
+    }
+    for p in watch {
+        if p.exists() {
+            println!("cargo:rerun-if-changed={}", p.display());
         }
     }
 }

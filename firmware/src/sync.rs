@@ -47,7 +47,7 @@ static PHASE: AtomicU32 = AtomicU32::new(0);
 /// Where VSYNC starts relative to HSYNC. Logic analyzer traces: 1.2-2.2 us
 /// before it on a Tandy 1000 SX and TX (Video I), within 8 ns of it on a 1000
 /// RL (Video II) and on an EGA card in modes 4, 6, 0Dh and 0Eh. One machine of
-/// each was measured; see docs/sync-captures.md.
+/// each was measured.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
     /// VSYNC starts clearly before HSYNC.
@@ -92,7 +92,7 @@ static SECONDARY: AtomicBool = AtomicBool::new(false);
 /// B' has been on without green since the signal appeared (or since the last
 /// polarity check). True says EGA; false says nothing, as an EGA card only
 /// drives it for some colors. B' together with green doesn't count: a Tandy
-/// 1000 SX puts green on that pin (docs/sync-captures.md).
+/// 1000 SX puts green on that pin.
 pub fn secondary() -> bool {
     SECONDARY.load(Relaxed)
 }

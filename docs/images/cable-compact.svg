@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" role="img" aria-label="RGBI cable: the board's 2x5 IDC header J4, a 10-wire ribbon with wire 1 striped, and the DE-9 plug. Header pins 1 to 9 reach DE-9 pins 1, 6, 2, 7, 3, 8, 4, 9, 5; wire 10 is trimmed. Pin 7 is clipped for the Tandy 1000, 1000A and 1000HD." font-family="Figtree, Helvetica, Arial, sans-serif">
+  <defs>
+    <g id="p"><circle r="12" fill="#fff" stroke="#111418" stroke-width="1.5"/></g>
+    <g id="w"><circle r="12" fill="#fff" stroke="#ffb400" stroke-width="3"/></g>
+  </defs>
+  <rect width="720" height="250" fill="#fff"/>
+
+  <!-- Header J4 face: odd pins on top, even below. -->
+  <rect x="20" y="62" width="220" height="100" rx="6" fill="#eef1f5" stroke="#111418" stroke-width="1.5"/>
+  <polygon points="26,84 26,96 35,90" fill="#e6261f"/>
+  <g font-size="12" font-weight="600" text-anchor="middle" fill="#111418">
+    <use href="#p" x="50" y="90"/><text x="50" y="94">1</text>
+    <use href="#p" x="90" y="90"/><text x="90" y="94">3</text>
+    <use href="#p" x="130" y="90"/><text x="130" y="94">5</text>
+    <use href="#p" x="170" y="90"/><text x="170" y="94">7</text>
+    <use href="#p" x="210" y="90"/><text x="210" y="94">9</text>
+    <use href="#p" x="50" y="134"/><text x="50" y="138">2</text>
+    <use href="#w" x="90" y="134"/><text x="90" y="138">4</text>
+    <use href="#p" x="130" y="134"/><text x="130" y="138">6</text>
+    <use href="#p" x="170" y="134"/><text x="170" y="138">8</text>
+    <use href="#p" x="210" y="134"/><text x="210" y="138">10</text>
+  </g>
+  <g font-size="11" text-anchor="middle" fill="#5b6470">
+    <text x="50" y="52">GND</text><text x="90" y="52">R′</text><text x="130" y="52">R</text><text x="170" y="52">G</text><text x="210" y="52">B</text>
+    <text x="50" y="180">I</text><text x="90" y="180">B′</text><text x="130" y="180">HS</text><text x="170" y="180">VS</text><text x="210" y="180">GND</text>
+  </g>
+
+  <!-- Ribbon: wire 1 striped at the top, wire 4 clipped, wire 10 trimmed. -->
+  <g stroke-width="5">
+    <line x1="240" y1="80" x2="440" y2="80" stroke="#e6261f"/>
+    <line x1="240" y1="87.5" x2="440" y2="87.5" stroke="#c4c9d0"/>
+    <line x1="240" y1="95" x2="440" y2="95" stroke="#c4c9d0"/>
+    <line x1="240" y1="102.5" x2="440" y2="102.5" stroke="#ffb400"/>
+    <line x1="240" y1="110" x2="440" y2="110" stroke="#c4c9d0"/>
+    <line x1="240" y1="117.5" x2="440" y2="117.5" stroke="#c4c9d0"/>
+    <line x1="240" y1="125" x2="440" y2="125" stroke="#c4c9d0"/>
+    <line x1="240" y1="132.5" x2="440" y2="132.5" stroke="#c4c9d0"/>
+    <line x1="240" y1="140" x2="440" y2="140" stroke="#c4c9d0"/>
+    <line x1="240" y1="147.5" x2="412" y2="147.5" stroke="#c4c9d0"/>
+  </g>
+  <g stroke="#111418" stroke-width="2">
+    <line x1="398" y1="92" x2="406" y2="113"/>
+    <line x1="406" y1="92" x2="414" y2="113"/>
+  </g>
+  <text x="340" y="176" font-size="11" text-anchor="middle" fill="#111418">wire 4 / pin 7: clip for</text>
+  <text x="340" y="190" font-size="11" text-anchor="middle" fill="#111418">Tandy 1000, 1000A, 1000HD</text>
+
+  <!-- DE-9 plug, pin side: 1-5 on the wide row. -->
+  <path d="M440 62 H700 L676 162 H464 Z" fill="#eef1f5" stroke="#111418" stroke-width="1.5" stroke-linejoin="round"/>
+  <g font-size="12" font-weight="600" text-anchor="middle" fill="#111418">
+    <use href="#p" x="480" y="90"/><text x="480" y="94">1</text>
+    <use href="#p" x="525" y="90"/><text x="525" y="94">2</text>
+    <use href="#p" x="570" y="90"/><text x="570" y="94">3</text>
+    <use href="#p" x="615" y="90"/><text x="615" y="94">4</text>
+    <use href="#p" x="660" y="90"/><text x="660" y="94">5</text>
+    <use href="#p" x="502" y="134"/><text x="502" y="138">6</text>
+    <use href="#w" x="547" y="134"/><text x="547" y="138">7</text>
+    <use href="#p" x="592" y="134"/><text x="592" y="138">8</text>
+    <use href="#p" x="637" y="134"/><text x="637" y="138">9</text>
+  </g>
+  <g font-size="11" text-anchor="middle" fill="#5b6470">
+    <text x="480" y="52">GND</text><text x="525" y="52">R′</text><text x="570" y="52">R</text><text x="615" y="52">G</text><text x="660" y="52">B</text>
+    <text x="502" y="180">I</text><text x="547" y="180">B′</text><text x="592" y="180">HS</text><text x="637" y="180">VS</text>
+  </g>
+
+  <g font-size="13" font-weight="700" fill="#111418">
+    <text x="20" y="222">Board header J4</text>
+    <text x="700" y="222" text-anchor="end">DE-9 plug, pin side</text>
+  </g>
+  <text x="20" y="240" font-size="11" fill="#5b6470">▶ and the red stripe mark pin 1</text>
+  <text x="700" y="240" font-size="11" text-anchor="end" fill="#5b6470">to the computer</text>
+</svg>

@@ -131,6 +131,8 @@ Above you see the parts you'll need sans Adafruit Feather board/FPC/HDMI adapter
 Since RGBI is a standard DB-9 (or DE-9 if you want to be picky) I decided to use a standard old COM cable pinout like those found on the computers of yesteryear.  These cables are cheap on
 Amazon and also very easy to make with crimp cable kits.  This allows some flexibility in making custom lengths etc, although obviously I wouldn't make it too long.
 
+![RGBI cable pinout: 2x5 header, ribbon and DE-9](docs/images/cable-compact.svg)
+
 > **WARNING: Tandy 1000, 1000A and 1000HD owners: clip pin 7 before connecting.** These three models put +12 V on pin 7 of the RGBI
 > connector, which will damage the converter (v1.1 PCB and carrier board). With the cable unplugged, cut pin 7 off the DE-9 plug that
 > goes into the computer, flush with the plastic. Then check with a meter that DE-9 pin 7 no longer connects to pin 4 of the
@@ -149,7 +151,7 @@ with built-in video, may put power on it too. According to their documentation, 
 - Commodore 128 (monochrome video, about 2 V)
 - EGA cards (secondary blue; don't clip)
 
-![CABLES](docs/images/cables.jpg)
+![Cool AI slop cable diagram](docs/images/cables.jpg)
 
 ## Mechanical
 
@@ -171,7 +173,7 @@ Carrier board version is complete along with firmware same as above.
 
 ## Availability
 
-I have a bunch of Carrier board PCBs I might make available if people are interested.  I need to check some FCC rules pertaining to this.
+I have a bunch of Carrier board PCBs I might make available if people are interested.
 
 I could make v1.1 PCBs available if there is enough interest.  This would require assembly and this board isn't really 
 practical for hand soldering even with a hot air rework station unless you're a pro.  Selling complete boards is a bit more
@@ -181,7 +183,7 @@ was a large demand I might be willing to pursue that.  As it stands now I have a
 
 ## Software
 
-The system is controlled via the on-screen display.  
+The system is controlled via the on-screen display.
 
 Depress the joystick to enable the OSD.  Navigate menu items with up and down stick movement.  Make adjustments with the 
 left and right stick movements.
@@ -201,10 +203,9 @@ To enter the Info submenu depress the joystick while that menu item is selected.
 - **Restart (update)** Reboots the MCU into update mode so new firmware can be loaded.  This is the same as pressing BOOTSEL at power on.
 - **Exit** Exit the OSD menu
 
-![OSD1](docs/images/osd1.jpg)
-![OSD2](docs/images/osd2.jpg)
-![OSD3](docs/images/osd3.jpg)
-![OSD4](docs/images/osd4.jpg)
+![OSD1](docs/images/osd1a.jpg)
+![OSD2](docs/images/osd2a.jpg)
+![OSD4](docs/images/osd4a.jpg)
 
 
 ## Misc Screenshots

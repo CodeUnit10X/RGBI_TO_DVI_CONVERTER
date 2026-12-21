@@ -106,6 +106,10 @@ const PHASE_RUN: u32 = 30;
 /// Counts to ignore after a disturbance or signal loss: more than the joined
 /// RX FIFO holds (8), so every count from before it is flushed.
 const SETTLE: u32 = 10;
+/// After the signal comes back, sync breaks aren't counted as errors for this
+/// long: a machine starting up reprograms its video (a Tandy's BIOS does at
+/// power-on), which breaks the line count and then returns to it.
+const GRACE: Duration = Duration::from_secs(5);
 /// Anything above this is a partial or start-up count.
 const MAX_LINES: u32 = 1024;
 /// Rate averaging windows, for the Info page and for auto-detect.
@@ -303,6 +307,10 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
     let (mut ph_cand, mut ph_run) = (None, 0u32);
     // Frames in a row with B' active.
     let mut sec_run = 0u32;
+    // Whether the last wait timed out (no signal), and until when the signal
+    // that came back is still starting up (see GRACE).
+    let mut no_signal = true;
+    let mut grace_until = Instant::now() + GRACE;
     let mut win = RateWindow::<WINDOW_US>::new();
     let mut fast = RateWindow::<FAST_WINDOW_US>::new();
 
@@ -316,6 +324,7 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
 
         let Ok(n) = got else {
             // No frame in 100 ms: no signal (or no HSYNC).
+            no_signal = true;
             stable = 0;
             run = 0;
             pending = 0;
@@ -332,6 +341,11 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
             FRAME_MHZ.store(0, Relaxed);
             continue;
         };
+
+        if no_signal {
+            no_signal = false;
+            grace_until = now + GRACE;
+        }
 
         let e = EPOCH.load(Relaxed);
         if e != epoch {
@@ -382,7 +396,9 @@ pub async fn sync_task(mut c: SyncCounter) -> ! {
 
         // Line count and glitches.
         if n == stable {
-            ERRORS.fetch_add(pending, Relaxed);
+            if now >= grace_until {
+                ERRORS.fetch_add(pending, Relaxed);
+            }
             pending = 0;
         } else {
             pending += 1;

@@ -46,13 +46,13 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 | PCjr/Tandy - CGA | 9h | 320x200 | 16 | 1000/1000A/1000SX/1000TX|
 | CGA | 6h | 640x200 | 2 | |
 | PCjr/Tandy 1000 - CGA | \* | 640x200 | 4 | |
-| Tandy 1000 (II) | \* | 640x200 | 16 | 1000 RL/RLX/SL/TL |
-| EGA| Dh| 320x200| 16||
-| EGA  | Eh  | 640 x 200 | 16 | |
-| EGA HI-Res| Fh| 640 x 350| 2 ||
-| EGA Hi-Res| 10h| 640 x 350| 16||
-| Plantronics ColorPlus | \*\* | 320x200, 640x200 | 16 / 4 |  <br/>|
-| Commodore 128 | \*\* | 640x200 | 16 (RGBI) |  |
+| Tandy 1000 (II) | \* | 640x200 | 16 | 1000 RL/SL/TL |
+| EGA| Dh| 320x200| 16| Tested on Grace EGA|
+| EGA  | Eh  | 640 x 200 | 16 | Tested on Grace EGA|
+| EGA HI-Res| Fh| 640 x 350| 2 | Tested on Grace EGA|
+| EGA Hi-Res| 10h| 640 x 350| 16| Tested on Grace EGA|
+| Plantronics ColorPlus | \*\* | 320x200, 640x200 | 16 / 4 |  *untested|
+| Commodore 128 | \*\* | 640x200 | 16 (RGBI) |  *untested|
 
 \* These modes do not have a BIOS int 10h mode number, they are used by writing directly to video memory.  
 \*\* Untested, I don't own a Commodore/Plantronics.  

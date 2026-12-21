@@ -363,8 +363,7 @@ impl Menu {
         let mut title: String<24> = String::new();
         let _ = match self.page {
             Page::Main => title.push_str("SYSTEM SETUP").map_err(|_| core::fmt::Error),
-            // FW_VERSION: short `git describe` (build.rs), e.g. v2.0.0+3*.
-            Page::Info => write!(title, "INFO {} {}", crate::board::NAME, crate::FW_VERSION),
+            Page::Info => write!(title, "{}", crate::FW_VERSION),
         };
         overlay::menu_window(&title);
 

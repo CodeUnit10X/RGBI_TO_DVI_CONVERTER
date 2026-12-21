@@ -22,9 +22,13 @@ const _: () = assert!(
 );
 
 /// these must match the ordering below in the buttons array
+#[allow(dead_code)]
 pub const BTN_UP: usize = 0;
+#[allow(dead_code)]
 pub const BTN_DOWN: usize = 1;
+#[allow(dead_code)]
 pub const BTN_LEFT: usize = 2;
+#[allow(dead_code)]
 pub const BTN_RIGHT: usize = 3;
 pub const BTN_PRESS: usize = 4;
 

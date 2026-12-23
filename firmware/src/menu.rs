@@ -269,7 +269,8 @@ impl Menu {
                     }
                     V_POS => {
                         // Picture down = start capture earlier = smaller vskip.
-                        p.vskip = (p.vskip as i32 - d).max(1) as u32;
+                        let max = profile::active().max_vskip() as i32;
+                        p.vskip = (p.vskip as i32 - d).clamp(1, max) as u32;
                         return Action::Restart;
                     }
                     LOWLAT => Self::toggle_lowlat(),
@@ -531,7 +532,7 @@ impl Menu {
         let p = &PROFILES[self.active];
         let mut rows: [String<24>; VISIBLE] = Default::default();
         let _ = write!(rows[0], "Profile {}", p.name);
-        let _ = write!(rows[1], " {}", p.note);
+        let _ = write!(rows[1], "{}", p.note); // up to the full 24 characters
         // Live from sync.rs. Fixed-point (hundredths of a kHz and of a Hz),
         // so this never pulls in float formatting.
         let lines = sync::LINES.load(Ordering::Relaxed);

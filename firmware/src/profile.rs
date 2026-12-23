@@ -136,6 +136,12 @@ impl Profile {
         }
     }
 
+    /// Largest vskip whose capture window ends before the next VSYNC. Beyond
+    /// it the capture misses that VSYNC and only gets every second frame.
+    pub fn max_vskip(&self) -> u32 {
+        self.lines.saturating_sub(self.layout.lines as u32 + 1).max(1)
+    }
+
     /// First and last capture-window rows that hold picture (inclusive).
     #[allow(dead_code)]
     pub fn active_rows(&self) -> (i32, i32) {

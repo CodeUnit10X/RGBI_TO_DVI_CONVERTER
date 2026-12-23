@@ -323,7 +323,7 @@ impl FrameStore {
     }
 
     /// Newest complete frame and its number, for consumer `who`. The frame
-    /// stays protected until that consumer calls `acquire` again.
+    /// stays protected until that consumer calls `acquire` again, or `release`.
     pub fn acquire(&self, who: usize) -> Option<(&[u32], u32)> {
         let (r, n) = self.locked(|s| {
             if s.ready != NONE {
@@ -336,6 +336,13 @@ impl FrameStore {
         } else {
             Some((unsafe { core::slice::from_raw_parts(self.buf_ptr(r), self.buf_words()) }, n))
         }
+    }
+
+    /// Give up consumer `who`'s hold; it must no longer use the frame. EGA 350
+    /// has only 2 buffers, so a hold left behind makes the capture refill the
+    /// buffer on screen from then on.
+    pub fn release(&self, who: usize) {
+        self.locked(|s| s.held[who] = NONE);
     }
 
     /// Newest complete frame's buffer index and number, without holding it.

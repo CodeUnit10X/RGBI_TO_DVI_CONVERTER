@@ -79,9 +79,10 @@ pub struct Record {
 impl Record {
 
     pub fn params(r: &Record) -> Params {
-        let mut p = profile::PROFILES[r.profile_id as usize].params();
+        let prof = &profile::PROFILES[r.profile_id as usize];
+        let mut p = prof.params();
         p.hdelay = (p.hdelay as i32 + r.h_offset as i32).max(16) as u32;
-        p.vskip = (p.vskip as i32 + r.v_offset as i32).max(1) as u32;
+        p.vskip = (p.vskip as i32 + r.v_offset as i32).clamp(1, prof.max_vskip() as i32) as u32;
         p
     }
 

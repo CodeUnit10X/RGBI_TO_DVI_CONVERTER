@@ -5,7 +5,7 @@ use embassy_time::Timer;
 use static_cell::ConstStaticCell;
 use crate::board::RECORD_COUNT;
 use crate::calibrate::{self, wait_frame, Snapshot, SNAP_WORDS};
-use crate::capture::{self, Command, Params, CMD, FRAMES};
+use crate::capture::{self, Command, Params, CMD, CONSUMER_CALIBRATE, FRAMES};
 use crate::{clock, dvi, profile, save, sync};
 use crate::save::{Record, RecordStore};
 
@@ -73,27 +73,34 @@ impl Actions {
         ok
     }
 
+    /// Wait for a frame newer than now and return its number, holding nothing.
+    async fn next_frame(&mut self) -> Option<u32> {
+        let n = wait_frame(FRAMES.frame_count(), 500).await.map(|(_, n)| n);
+        FRAMES.release(CONSUMER_CALIBRATE);
+        n
+    }
+
     /// Restart capture with the current params; returns a frame number after
     /// which all frames use them.
     pub async fn restart(&mut self) -> Option<u32> {
         CMD.signal(Command::Start(self.params));
         Timer::after_millis(2).await;
-        let n = FRAMES.frame_count();
-        wait_frame(n, 500).await.map(|(_, n)| n)
+        self.next_frame().await
     }
 
     /// Re-detect sync polarity, then restart capture with the current params.
     pub async fn redetect(&mut self) -> Option<u32> {
         CMD.signal(Command::Redetect(self.params));
         Timer::after_millis(150).await; // detection busy-polls ~100 ms
-        let n = FRAMES.frame_count();
-        wait_frame(n, 500).await.map(|(_, n)| n)
+        self.next_frame().await
     }
 
 
     pub async fn calibrate(&mut self) -> calibrate::Report {
         let default_hdelay = profile::active().params().hdelay;
-        calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await
+        let r = calibrate::calibrate(&mut self.params, default_hdelay, &mut *self.snap).await;
+        FRAMES.release(CONSUMER_CALIBRATE); // however it ended
+        r
     }
 
     /// Switch live to a profile in another clock family or layout: hold core 1

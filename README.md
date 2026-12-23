@@ -1,16 +1,3 @@
-## Disclaimer
-
-This is an experimental hobby project, provided "as is", without warranty of any kind. Build and use it at your own risk. I am not
-responsible for damage to your computer, monitor, or other equipment, or for any injury or loss resulting from its use. Check your
-wiring and your computer's video pinout before connecting anything.
-
-This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
-
-Hardware schematics, and PCB files have not been publicly released yet.
-
-> **WARNING: Tandy 1000, 1000A and 1000HD owners:** these computers put +12 V on pin 7 of the RGBI connector, which will damage the
-> v1.1 PCB and the carrier board. Clip wire 4 of the cable (it goes to pin 7) before connecting, see [Cables](#2a-cables).
-
 ## 1. Introduction
 
 This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC (and other) type computers
@@ -61,18 +48,23 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 
 Only TTL outputs are currently supported, there are no plans for composite outputs.
 
-### 1.b  Features
+### 1.b Output Modes
+
+For all input modes other than MDA, the output is 640x480p.  For MDA output is 720x480, with the 720 pixels mapped 1:1 and 350 lines have 65 blank lines above and below.  The rp2350's HSTX 
+cannot handle 720p or beyond so if you want scaling etc then the RGBIToHDMI is what you need.
+
+### 1.c  Features
 
 | Feature | Summary |  
 |---|---|
 | Eight source profiles | Tandy Video I and II, IBM CGA / Plantronics, C128 80-column, EGA 200-line, and on the v1.1 PCB and carrier board only: EGA 350-line (64 colours), EGA 350-line 40-column text, MDA/Hercules |
 | Exact dot-clock sampling | clk_sys = 11 × source dot clock; one sample per dot, phase adjustable in 1/11-dot steps |
-| Automatic sync polarity | Sync pads are inverted in hardware when the source uses negative sync, so the PIO programs never change |
-| Genlock ("Low latency") | Output frame timing tracks the source; rows are read from the live capture |
-| Auto-calibration | Finds the best sampling phase within a dot, and fixes a whole-dot error from 320-wide pixel pairing |
-| Live sync measurement | Lines per frame, line rate and frame rate, measured all the time on a second PIO block |
-| Auto-detect | Switches profile when the measured timing stops fitting the active one |
-| Live profile switching | No reboot, even between clock families; the monitor keeps sync. The exception is MDA/Hercules: its 720x480 output needs another pixel clock, so the monitor syncs again when switching to or from it |
+| Automatic sync polarity | Sync pads are inverted in hardware, when the source uses negative sync |
+| Genlock ("Low latency") | Output frame timing tracks the source; lines are read from the live capture |
+| Auto-calibration | Finds the best sampling phase within a dot|
+| Live sync measurement | Lines per frame, line rate and frame rate, measured continously|
+| Auto-detect | Switches profile when the measured timing stops fitting the active profile |
+| Live profile switching | No reboot, even between clock families; the monitor keeps sync. The exception is MDA/Hercules: its 720x480(requires different dot clock) |
 | On-screen menu | 5-way switch; System, H/V position, Low latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit |
 | Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check |
 | Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |
@@ -84,7 +76,11 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 
 There are two hardware designs, one based on the RP2350 reference design, and another carrier board intended for hobbyists.
 
-![PCBS](docs/images/latestpcbs.jpg)
+![carrier board](docs/images/carrier.jpg)
+Figure 2.1 - Carrier board version
+
+![PCB REV v1.1](docs/images/rev1_1.jpg)
+Figure 2.2 - Rev 1.1 PCB
 
 Both are functionally the same, with the exception that the carrier board style uses the RP2350 internal flash to store profiles and the 
 v1.1 design has a dedicated EEPROM.
@@ -108,9 +104,13 @@ US based, has good prices and usually stock.  So I designed the carrier board ar
 Amazon.  Of course Digikey and Mouser as well.  
 
 ![KITPARTS](docs/images/kitparts.jpg)
+Figure 2.3 - Above you see the parts you'll need sans Adafruit Feather board/FPC/HDMI adapter.  
 
-Above you see the parts you'll need sans Adafruit Feather board/FPC/HDMI adapter.  
+![Populated carrier](docs/images/pop_carrier.jpg)
+Figure 2.4 - Carrier board populated
 
+![Assembled Carrier](docs/images/assm_carrier.jpg)
+Figure 2.5 - Carrier board assembly
 
 | Ref | Qty | Part | Source |
 |---|---|---|---|
@@ -153,7 +153,6 @@ with built-in video, may put power on it too. According to their documentation, 
 - Commodore 128 (monochrome video, about 2 V)
 - EGA cards (secondary blue; don't clip)
 
-![Cool AI slop cable diagram](docs/images/cables.jpg)
 
 ## Mechanical
 
@@ -167,20 +166,6 @@ on the carrier board so it's removable.
 So there are many 5 way switches that will have the proper footprint for the carrier board, and they're all a little different.  So there is a key you can print out to determine the size
 of the opening on the joystick.  The joystick is intended to press onto the switch and fit snugly.  You shouldn't have to manhandle it, but if it's too loose it won't give you nice positive
 actuations of the switch.  So print the key, test fit it and then print a joystick.
-
-## Status
-
-v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors and MDA/Hercules mono text.
-Carrier board version is complete along with firmware same as above.
-
-## Availability
-
-I have a bunch of Carrier board PCBs I might make available if people are interested.
-
-I could make v1.1 PCBs available if there is enough interest.  This would require assembly and this board isn't really 
-practical for hand soldering even with a hot air rework station unless you're a pro.  Selling complete boards is a bit more
-of an issue as it would require FCC 15b certification to sell legally.  That can be a bit of an expensive process.  If there
-was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
 
 
 ## Software
@@ -214,8 +199,31 @@ To enter the Info submenu depress the joystick while that menu item is selected.
 ![GAME1](docs/images/screen.jpg)
 ![GAME1](docs/images/kq5.jpg)
 
+## Disclaimer
+
+This is an experimental hobby project, provided "as is", without warranty of any kind. Build and use it at your own risk. I am not
+responsible for damage to your computer, monitor, or other equipment, or for any injury or loss resulting from its use. Check your
+wiring and your computer's video pinout before connecting anything.
+
+This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
+
+Hardware schematics, and PCB files have not been publicly released yet.
+
+> **WARNING: Tandy 1000, 1000A and 1000HD owners:** these computers put +12 V on pin 7 of the RGBI connector, which will damage the
+> v1.1 PCB and the carrier board. Clip wire 4 of the cable (it goes to pin 7) before connecting, see [Cables](#2a-cables).
+
+## Status
+
+v1.1 of the board is complete along with firmware supporting up to EGA 640x350@16 colors and MDA/Hercules mono text.
+Carrier board version is complete along with firmware same as above.
+
+## Availability
+
+I have a bunch of Carrier board PCBs I can make available if people are interested.
+
+I could make v1.1 PCBs available if there is enough interest.  This would require assembly and this board isn't really 
+practical for hand soldering even with a hot air rework station unless you're a pro.  Selling complete boards is a bit more
+of an issue as it would require FCC 15b certification to sell legally.  That can be a bit of an expensive process.  If there
+was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
 
 
-## Known issues and limitations
-
-TBD

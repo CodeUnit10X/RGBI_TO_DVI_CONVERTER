@@ -1,72 +1,71 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" role="img" aria-label="RGBI cable: the board's 2x5 IDC header J4, a 10-wire ribbon with wire 1 striped, and the DE-9 plug. Header pins 1 to 9 reach DE-9 pins 1, 6, 2, 7, 3, 8, 4, 9, 5; wire 10 is trimmed. Pin 7 is clipped for the Tandy 1000, 1000A and 1000HD." font-family="Figtree, Helvetica, Arial, sans-serif">
-  <defs>
-    <g id="p"><circle r="12" fill="#fff" stroke="#111418" stroke-width="1.5"/></g>
-    <g id="w"><circle r="12" fill="#fff" stroke="#ffb400" stroke-width="3"/></g>
-  </defs>
-  <rect width="720" height="250" fill="#fff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 18 820 290" role="img" aria-label="RGBI cable: the board's 2x5 IDC header J4, a 10-wire ribbon with wire 1 striped, and the DE-9 plug. Header pins 1 to 9 reach DE-9 pins 1, 6, 2, 7, 3, 8, 4, 9, 5; wire 10 is trimmed. For the Tandy 1000, 1000A and 1000HD, clip wire 4, which goes to DE-9 pin 7." font-family="Figtree, Helvetica, Arial, sans-serif">
+  <rect y="18" width="820" height="290" fill="#000"/>
 
   <!-- Header J4 face: odd pins on top, even below. -->
-  <rect x="20" y="62" width="220" height="100" rx="6" fill="#eef1f5" stroke="#111418" stroke-width="1.5"/>
-  <polygon points="26,84 26,96 35,90" fill="#e6261f"/>
-  <g font-size="12" font-weight="600" text-anchor="middle" fill="#111418">
-    <use href="#p" x="50" y="90"/><text x="50" y="94">1</text>
-    <use href="#p" x="90" y="90"/><text x="90" y="94">3</text>
-    <use href="#p" x="130" y="90"/><text x="130" y="94">5</text>
-    <use href="#p" x="170" y="90"/><text x="170" y="94">7</text>
-    <use href="#p" x="210" y="90"/><text x="210" y="94">9</text>
-    <use href="#p" x="50" y="134"/><text x="50" y="138">2</text>
-    <use href="#w" x="90" y="134"/><text x="90" y="138">4</text>
-    <use href="#p" x="130" y="134"/><text x="130" y="138">6</text>
-    <use href="#p" x="170" y="134"/><text x="170" y="138">8</text>
-    <use href="#p" x="210" y="134"/><text x="210" y="138">10</text>
-  </g>
-  <g font-size="11" text-anchor="middle" fill="#5b6470">
-    <text x="50" y="52">GND</text><text x="90" y="52">R′</text><text x="130" y="52">R</text><text x="170" y="52">G</text><text x="210" y="52">B</text>
-    <text x="50" y="180">I</text><text x="90" y="180">B′</text><text x="130" y="180">HS</text><text x="170" y="180">VS</text><text x="210" y="180">GND</text>
+  <rect x="20" y="85" width="220" height="130" rx="6" fill="#2a2e34" stroke="#fff" stroke-width="1.5"/>
+  <polygon points="25,115 25,129 34,122" fill="#e6261f"/>
+  <g font-size="13" font-weight="600" text-anchor="middle" fill="#fff">
+    <circle cx="52" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="52" y="126.5">1</text>
+    <circle cx="52" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="52" y="182.5">2</text>
+    <circle cx="91" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="91" y="126.5">3</text>
+    <circle cx="91" cy="178" r="13" fill="#000" stroke="#ffb400" stroke-width="3"/><text x="91" y="182.5">4</text>
+    <circle cx="130" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="130" y="126.5">5</text>
+    <circle cx="130" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="130" y="182.5">6</text>
+    <circle cx="169" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="169" y="126.5">7</text>
+    <circle cx="169" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="169" y="182.5">8</text>
+    <circle cx="208" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="208" y="126.5">9</text>
+    <circle cx="208" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="208" y="182.5">10</text>
   </g>
 
-  <!-- Ribbon: wire 1 striped at the top, wire 4 clipped, wire 10 trimmed. -->
-  <g stroke-width="5">
-    <line x1="240" y1="80" x2="440" y2="80" stroke="#e6261f"/>
-    <line x1="240" y1="87.5" x2="440" y2="87.5" stroke="#c4c9d0"/>
-    <line x1="240" y1="95" x2="440" y2="95" stroke="#c4c9d0"/>
-    <line x1="240" y1="102.5" x2="440" y2="102.5" stroke="#ffb400"/>
-    <line x1="240" y1="110" x2="440" y2="110" stroke="#c4c9d0"/>
-    <line x1="240" y1="117.5" x2="440" y2="117.5" stroke="#c4c9d0"/>
-    <line x1="240" y1="125" x2="440" y2="125" stroke="#c4c9d0"/>
-    <line x1="240" y1="132.5" x2="440" y2="132.5" stroke="#c4c9d0"/>
-    <line x1="240" y1="140" x2="440" y2="140" stroke="#c4c9d0"/>
-    <line x1="240" y1="147.5" x2="412" y2="147.5" stroke="#c4c9d0"/>
+  <!-- Ribbon: one row per wire, header pin on the left, DE-9 pin on the right. -->
+  <g font-size="12" font-weight="600" text-anchor="middle">
+    <line x1="282" y1="60" x2="518" y2="60" stroke="#e6261f" stroke-width="5"/><rect x="373" y="52" width="54" height="16" fill="#000"/>
+    <text x="268" y="64" fill="#fff">1</text><text x="400" y="64" fill="#fff" font-weight="400">Ground</text><text x="532" y="64" fill="#fff">1</text>
+    <line x1="282" y1="80" x2="518" y2="80" stroke="#8a919b" stroke-width="5"/><rect x="363" y="72" width="73" height="16" fill="#000"/>
+    <text x="268" y="84" fill="#fff">2</text><text x="400" y="84" fill="#fff" font-weight="400">Intensity</text><text x="532" y="84" fill="#fff">6</text>
+    <line x1="282" y1="100" x2="518" y2="100" stroke="#8a919b" stroke-width="5"/><rect x="350" y="92" width="100" height="16" fill="#000"/>
+    <text x="268" y="104" fill="#fff">3</text><text x="400" y="104" fill="#fff" font-weight="400">2nd red (EGA)</text><text x="532" y="104" fill="#fff">2</text>
+    <line x1="282" y1="120" x2="518" y2="120" stroke="#ffb400" stroke-width="5"/><rect x="347" y="112" width="106" height="16" fill="#000"/>
+    <text x="268" y="124" fill="#ffb400">4</text><text x="400" y="124" fill="#ffb400" font-weight="400">2nd blue (EGA)</text><text x="532" y="124" fill="#ffb400">7</text>
+    <line x1="282" y1="140" x2="518" y2="140" stroke="#8a919b" stroke-width="5"/><rect x="383" y="132" width="34" height="16" fill="#000"/>
+    <text x="268" y="144" fill="#fff">5</text><text x="400" y="144" fill="#fff" font-weight="400">Red</text><text x="532" y="144" fill="#fff">3</text>
+    <line x1="282" y1="160" x2="518" y2="160" stroke="#8a919b" stroke-width="5"/><rect x="373" y="152" width="54" height="16" fill="#000"/>
+    <text x="268" y="164" fill="#fff">6</text><text x="400" y="164" fill="#fff" font-weight="400">H sync</text><text x="532" y="164" fill="#fff">8</text>
+    <line x1="282" y1="180" x2="518" y2="180" stroke="#8a919b" stroke-width="5"/><rect x="376" y="172" width="47" height="16" fill="#000"/>
+    <text x="268" y="184" fill="#fff">7</text><text x="400" y="184" fill="#fff" font-weight="400">Green</text><text x="532" y="184" fill="#fff">4</text>
+    <line x1="282" y1="200" x2="518" y2="200" stroke="#8a919b" stroke-width="5"/><rect x="373" y="192" width="54" height="16" fill="#000"/>
+    <text x="268" y="204" fill="#fff">8</text><text x="400" y="204" fill="#fff" font-weight="400">V sync</text><text x="532" y="204" fill="#fff">9</text>
+    <line x1="282" y1="220" x2="518" y2="220" stroke="#8a919b" stroke-width="5"/><rect x="380" y="212" width="40" height="16" fill="#000"/>
+    <text x="268" y="224" fill="#fff">9</text><text x="400" y="224" fill="#fff" font-weight="400">Blue</text><text x="532" y="224" fill="#fff">5</text>
+    <line x1="282" y1="240" x2="330" y2="240" stroke="#8a919b" stroke-width="5"/>
+    <text x="268" y="244" fill="#fff">10</text><text x="400" y="244" fill="#b8bec7" font-weight="400">not used, trim</text>
   </g>
-  <g stroke="#111418" stroke-width="2">
-    <line x1="398" y1="92" x2="406" y2="113"/>
-    <line x1="406" y1="92" x2="414" y2="113"/>
+  <g font-size="11" text-anchor="middle" fill="#b8bec7">
+    <text x="268" y="38">J4 pin</text><text x="532" y="38">DE-9 pin</text>
   </g>
-  <text x="340" y="176" font-size="11" text-anchor="middle" fill="#111418">wire 4 / pin 7: clip for</text>
-  <text x="340" y="190" font-size="11" text-anchor="middle" fill="#111418">Tandy 1000, 1000A, 1000HD</text>
 
   <!-- DE-9 plug, pin side: 1-5 on the wide row. -->
-  <path d="M440 62 H700 L676 162 H464 Z" fill="#eef1f5" stroke="#111418" stroke-width="1.5" stroke-linejoin="round"/>
-  <g font-size="12" font-weight="600" text-anchor="middle" fill="#111418">
-    <use href="#p" x="480" y="90"/><text x="480" y="94">1</text>
-    <use href="#p" x="525" y="90"/><text x="525" y="94">2</text>
-    <use href="#p" x="570" y="90"/><text x="570" y="94">3</text>
-    <use href="#p" x="615" y="90"/><text x="615" y="94">4</text>
-    <use href="#p" x="660" y="90"/><text x="660" y="94">5</text>
-    <use href="#p" x="502" y="134"/><text x="502" y="138">6</text>
-    <use href="#w" x="547" y="134"/><text x="547" y="138">7</text>
-    <use href="#p" x="592" y="134"/><text x="592" y="138">8</text>
-    <use href="#p" x="637" y="134"/><text x="637" y="138">9</text>
-  </g>
-  <g font-size="11" text-anchor="middle" fill="#5b6470">
-    <text x="480" y="52">GND</text><text x="525" y="52">R′</text><text x="570" y="52">R</text><text x="615" y="52">G</text><text x="660" y="52">B</text>
-    <text x="502" y="180">I</text><text x="547" y="180">B′</text><text x="592" y="180">HS</text><text x="637" y="180">VS</text>
+  <path d="M560 85 H800 L776 215 H584 Z" fill="#2a2e34" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>
+  <g font-size="13" font-weight="600" text-anchor="middle" fill="#fff">
+    <circle cx="596" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="596" y="126.5">1</text>
+    <circle cx="638" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="638" y="126.5">2</text>
+    <circle cx="680" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="680" y="126.5">3</text>
+    <circle cx="722" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="722" y="126.5">4</text>
+    <circle cx="764" cy="122" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="764" y="126.5">5</text>
+    <circle cx="617" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="617" y="182.5">6</text>
+    <circle cx="659" cy="178" r="13" fill="#000" stroke="#ffb400" stroke-width="3"/><text x="659" y="182.5">7</text>
+    <circle cx="701" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="701" y="182.5">8</text>
+    <circle cx="743" cy="178" r="13" fill="#000" stroke="#fff" stroke-width="1.5"/><text x="743" y="182.5">9</text>
   </g>
 
-  <g font-size="13" font-weight="700" fill="#111418">
-    <text x="20" y="222">Board header J4</text>
-    <text x="700" y="222" text-anchor="end">DE-9 plug, pin side</text>
+  <!-- Wire 4 is clipped for the machines with +12 V on pin 7. -->
+  <rect x="478" y="112" width="12" height="16" fill="#000"/>
+  <g stroke="#fff" stroke-width="2">
+    <line x1="474" y1="128" x2="482" y2="112"/>
+    <line x1="486" y1="128" x2="494" y2="112"/>
   </g>
-  <text x="20" y="240" font-size="11" fill="#5b6470">▶ and the red stripe mark pin 1</text>
-  <text x="700" y="240" font-size="11" text-anchor="end" fill="#5b6470">to the computer</text>
+  <g font-size="13" font-weight="700" fill="#ffb400" text-anchor="middle">
+    <text x="400" y="274">Clip wire 4 for Tandy 1000, 1000A and 1000HD (+12 V on pin 7)</text>
+  </g>
+  <text x="400" y="292" font-size="12" fill="#b8bec7" text-anchor="middle">Don't clip it for EGA. Other computers: see the README.</text>
 </svg>

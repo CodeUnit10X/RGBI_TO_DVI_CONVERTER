@@ -9,7 +9,7 @@ This is not a finished commercial product and has not been tested or certified f
 Hardware schematics, and PCB files have not been publicly released yet.
 
 > **WARNING: Tandy 1000, 1000A and 1000HD owners:** these computers put +12 V on pin 7 of the RGBI connector, which will damage the
-> v1.1 PCB and the carrier board. Clip pin 7 on your cable before connecting, see [Cables](#2a-cables).
+> v1.1 PCB and the carrier board. Clip wire 4 of the cable (it goes to pin 7) before connecting, see [Cables](#2a-cables).
 
 ## 1. Introduction
 
@@ -134,15 +134,16 @@ Amazon and also very easy to make with crimp cable kits.  This allows some flexi
 
 ![RGBI cable pinout: 2x5 header, ribbon and DE-9](docs/images/cable-compact.svg)
 
-> **WARNING: Tandy 1000, 1000A and 1000HD owners: clip pin 7 before connecting.** These three models put +12 V on pin 7 of the RGBI
-> connector, which will damage the converter (v1.1 PCB and carrier board). With the cable unplugged, cut pin 7 off the DE-9 plug that
-> goes into the computer, flush with the plastic. Then check with a meter that DE-9 pin 7 no longer connects to pin 4 of the
-> converter's 2x5 header.
+> **WARNING: Tandy 1000, 1000A and 1000HD owners: clip wire 4 before connecting.** These three models put +12 V on pin 7 of the RGBI
+> connector, which will damage the converter (v1.1 PCB and carrier board). Wire 4 of the ribbon, counting
+> the red stripe as wire 1, goes to that pin. With the cable unplugged, clip wire 4 and keep the cut ends apart, because the end on
+> the computer side still carries +12 V. Cutting pin 7 off the DE-9 plug, flush with the plastic, works too. Then check with a meter
+> that DE-9 pin 7 no longer connects to pin 4 of the converter's 2x5 header.
 
 Those machines send no video on pin 7, so nothing is lost. The clipped cable also works for every other source except EGA, which needs
 pin 7 for part of its color.
 
-**Unless your machine is listed here, clip pin 7, or measure it against the connector shell first.** Other computers, especially ones
+**Unless your machine is listed here, clip wire 4, or measure pin 7 against the connector shell first.** Other computers, especially ones
 with built-in video, may put power on it too. According to their documentation, these don't need clipping:
 
 - Tandy 1000 EX, HX, SX, TX, SL and RL (a copy of green)

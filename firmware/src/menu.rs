@@ -199,6 +199,9 @@ impl Menu {
         self.msg = msg;
     }
 
+    // TODO: disable genlock (Low latency) in the menu for MDA/HERC. dvi.rs
+    // already ignores it there (50 Hz can't lock), but it can still be switched
+    // on, and the Info page then reads ACQUIRING forever instead of NO GENLOCK.
     fn toggle_lowlat() {
         let on = dvi::GENLOCK.load(Ordering::Relaxed);
         dvi::GENLOCK.store(!on, Ordering::Relaxed);

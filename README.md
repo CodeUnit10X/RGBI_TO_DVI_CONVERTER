@@ -39,7 +39,8 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 | Text 80x25 | 2h || 2| 8x8 character cell|
 | Text 80x25  | 3h |  | 16 | 8x8 character cell|
 | Text 40x25  | 0h, 1h | 320x350 | 16 | EGA card on a 350-line monitor, 8x14 character cell. v1.1 PCB and carrier board |
-| Text 80x25| 7h| 720x350 | Mono| MDA/Hercules, 9x14 character cell, output as 720x480. v1.1 PCB and carrier board. \*\*\* |
+| MDA/Hercules Text 80x25| 7h| 720x350 | Mono| 9x14 character cell, output as 720x480. v1.1 PCB and carrier board. \*\*\* |
+| Hercules graphics | \* | 720x348 | Mono | *untested, v1.1 PCB and carrier board |
 | PCjr CGA| 8h | 160x200 | 16 | |
 | CGA| 4h | 320x200 | 4 | |
 | CGA| 5h| 320x200| 2||
@@ -54,7 +55,7 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 | Plantronics ColorPlus | \*\* | 320x200, 640x200 | 16 / 4 |  *untested|
 | Commodore 128 | \*\* | 640x200 | 16 (RGBI) |  *untested|
 
-\* These modes do not have a BIOS int 10h mode number, they are used by writing directly to video memory.  
+\* These modes do not have a BIOS int 10h mode number, programs set them up by writing directly to the video hardware.  
 \*\* Untested, I don't own a Commodore/Plantronics.  
 \*\*\* Tested only with an EGA card set to its mono mode, not with a real MDA or Hercules card.  Hercules graphics are untested.
 
@@ -71,7 +72,7 @@ Only TTL outputs are currently supported, there are no plans for composite outpu
 | Auto-calibration | Finds the best sampling phase within a dot, and fixes a whole-dot error from 320-wide pixel pairing |
 | Live sync measurement | Lines per frame, line rate and frame rate, measured all the time on a second PIO block |
 | Auto-detect | Switches profile when the measured timing stops fitting the active one |
-| Live profile switching | No reboot, even between clock families; the monitor keeps sync. The exception is MDA/Hercules: switching to or from it restarts the converter |
+| Live profile switching | No reboot, even between clock families; the monitor keeps sync. The exception is MDA/Hercules: its 720x480 output needs another pixel clock, so the monitor syncs again when switching to or from it |
 | On-screen menu | 5-way switch; System, H/V position, Low latency, Auto detect, Calibrate, Load, Save, Info, Update, Exit |
 | Info page | Live sync, lock state, phase error, late/underrun counters, sync errors, edge check |
 | Save slots | 5 slots: profile, H/V offsets, Low latency, Auto detect. The last-used slot is restored at power-up |

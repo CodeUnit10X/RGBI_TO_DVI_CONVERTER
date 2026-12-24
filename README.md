@@ -2,7 +2,7 @@
 
 This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC (and other) type computers
 in the mid 80's to early 90's.  It uses an RP2350's PIO and HSTX to efficiently convert RGBI TTL signals into a DVI compatible 
-signal over an HDMI style connector. It should work with most DVI/HDMI monitors and TVs.
+signal over an HDMI style connector. It should work with most DVI/HDMI monitors/TVs, as DVI and HDMI video signals are compatible.
 
 The motivation for this project was to create a converter that would meet the needs of most people using vintage computers, at a lower
 cost and complexity of other options available.  The RP2350 was a good candidate for this based on low cost, and its PIO and HSTX blocks.
@@ -44,9 +44,9 @@ at Plantronics and C128 as they were easy to add.  That said this is an experime
 
 \* These modes do not have a BIOS int 10h mode number, programs set them up by writing directly to the video hardware.  
 \*\* Untested, I don't own a Commodore/Plantronics.  
-\*\*\* Tested only with an EGA card set to its mono mode, not with a real MDA or Hercules card.  Hercules graphics are untested.
+\*\*\* Tested only with an EGA card set to it's monochrome MDA mode, not with a real MDA or Hercules card.  Hercules graphics format is untested.
 
-Only TTL outputs are currently supported, there are no plans for composite outputs.
+Only TTL outputs are currently supported, there are no plans for composite inputs.
 
 ### 1.b Output Modes
 

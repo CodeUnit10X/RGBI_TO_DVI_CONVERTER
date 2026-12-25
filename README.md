@@ -1,3 +1,7 @@
+# CGA / EGA / Tandy 1000 to HDMI Converter (RGBI TTL to DVI)
+
+![Rev 1.1 Assembled in box](docs/images/r1_1assm.jpg)
+
 ## 1. Introduction
 
 This is a converter for RGBI TTL video formats into DVI-D.  These digital output formats were common on PC (and other) type computers
@@ -11,8 +15,6 @@ At the start of the project the main hobbyist type converter out there was the R
 complete feature set.  It provides a lot of great features and if you have a lot of different systems it's a great choice.
 
 If you just want to convert standard CGA/EGA/Tandy video to 640x480 output to an HDMI monitor then this approach might be of interest.
-
-![Rev 1.1 Assembled in box](docs/images/r1_1assm.jpg)
 
 ### 1.a Supported modes
 

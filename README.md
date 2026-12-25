@@ -92,8 +92,9 @@ v1.1 design has a dedicated EEPROM.
 The v1.1 PCB results in a smaller footprint, as you don't have to make room in the enclosure for the Feather board.
 
 A few notes on the designs; the v1.1 design was the first one I did.  It is not really buildable by hobbyists even with a reflow station, I'm sure 
-some pros could do it but that wasn't the target.  I also cannot provide them as populated boards, as they haven't undergone FCC 15b certification.  If
-there was a lot of interest I might be willing to pursue the certification.  It's not exactly cheap, so pretty unlikely.  
+some pros could do it but that wasn't the target.  I'm also not offering them as populated boards right now, as they haven't been through FCC Part 15B (Class B) emissions testing.
+As far as I can tell this design would fall under a Supplier's Declaration of Conformity (SDoC) rather than full certification, but it still
+means paying for lab testing.  If there is enough interest I'll look into it.
 
 Hence the carrier board version, as I thought it would be a shame to do all this work and not be able to share it with hobbyists and experimenters and the 
 like.
@@ -209,7 +210,8 @@ This is an experimental hobby project, provided "as is", without warranty of any
 responsible for damage to your computer, monitor, or other equipment, or for any injury or loss resulting from its use. Check your
 wiring and your computer's video pinout before connecting anything.
 
-This is not a finished commercial product and has not been tested or certified for FCC or any other regulatory compliance.
+This is not a finished commercial product.  It has not been tested for, or declared compliant with, FCC Part 15 or any other regulatory
+requirements.  If it causes interference to radio or TV reception, stop using it.
 
 Hardware schematics, and PCB files have not been publicly released yet.
 
@@ -223,11 +225,13 @@ Carrier board version is complete along with firmware same as above.
 
 ## Availability
 
-I have a bunch of Carrier board PCBs I can make available if people are interested.
+I have a bunch of bare Carrier board PCBs I can make available if people are interested.  These are unpopulated boards only; you source
+the parts (see the parts list in [Hardware](#2-hardware)) and assemble it yourself.
 
-I could make v1.1 PCBs available if there is enough interest.  This would require assembly and this board isn't really 
-practical for hand soldering even with a hot air rework station unless you're a pro.  Selling complete boards is a bit more
-of an issue as it would require FCC 15b certification to sell legally.  That can be a bit of an expensive process.  If there
-was a large demand I might be willing to pursue that.  As it stands now I have a limited number of units for my testing.
+Assembled v1.1 boards are not available at this time.  The v1.1 board isn't really practical for hand soldering, even with a hot air rework
+station, unless you're a pro, so it would need to be sold assembled.  Before I could do that it would need FCC Part 15B emissions testing
+and a Supplier's Declaration of Conformity (SDoC).  That cost is easier to justify spread over a number of boards, so if you would want an
+assembled v1.1 board, please open an issue and let me know.  If there is enough interest I'll get it tested.
+
 
 

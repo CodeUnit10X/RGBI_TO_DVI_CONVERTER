@@ -12,6 +12,8 @@ complete feature set.  It provides a lot of great features and if you have a lot
 
 If you just want to convert standard CGA/EGA/Tandy video to 640x480 output to an HDMI monitor then this approach might be of interest.
 
+![Rev 1.1 Assembled in box](docs/images/r1_1assm.jpg)
+
 ### 1.a Supported modes
 
 The supported modes were driven first by the capabilities of the hardware design and secondly what I felt were most popular for vintage 
